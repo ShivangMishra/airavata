@@ -25,8 +25,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -215,6 +218,84 @@ func TestStoredPasswordLeavesOnlyFurtherPromptsToTheUser(t *testing.T) {
 			return
 		case <-time.After(5 * time.Second):
 			t.Fatal("the login neither prompted nor finished")
+		}
+	}
+}
+
+// A streamed command's stderr keeps only its tail, however much the remote writes.
+func TestTailBufferKeepsTheLastBytes(t *testing.T) {
+	b := &tailBuffer{max: 8}
+	b.Write([]byte("0123456789"))
+	b.Write([]byte("ab"))
+	if got := b.String(); got != "456789ab" {
+		t.Errorf("tail = %q, want %q", got, "456789ab")
+	}
+}
+
+// onceWaiter fails its command once, then blocks, as a real session's second Wait does.
+type onceWaiter struct{ waits atomic.Int32 }
+
+func (w *onceWaiter) Wait() error {
+	if w.waits.Add(1) > 1 {
+		select {}
+	}
+	return errors.New("exit status 1")
+}
+func (w *onceWaiter) Close() error { return nil }
+
+// blockingWaiter is a command that never exits until its session is closed.
+type blockingWaiter struct{ closed chan struct{} }
+
+func (w *blockingWaiter) Wait() error  { <-w.closed; return errors.New("session closed") }
+func (w *blockingWaiter) Close() error { close(w.closed); return nil }
+
+// Close abandons a running command (Browse stops at its page) and frees the connection without waiting.
+func TestCommandReaderCloseAbandonsTheCommand(t *testing.T) {
+	released := make(chan struct{})
+	session := &blockingWaiter{closed: make(chan struct{})}
+	c := &commandReader{ctx: context.Background(), target: "t", session: session, done: make(chan struct{}),
+		client: &pooledClient{release: func() { close(released) }}, stdout: strings.NewReader("partial"), stderr: &tailBuffer{max: maxStderr}}
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Errorf("close = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("close waited for the command")
+	}
+	select {
+	case <-session.closed:
+	default:
+		t.Error("close left the session open")
+	}
+	select {
+	case <-released:
+	default:
+		t.Error("close kept the connection from the pool")
+	}
+}
+
+// Reading past the end reports the command's exit again instead of blocking.
+func TestCommandReaderReadAfterEOFDoesNotBlock(t *testing.T) {
+	c := &commandReader{ctx: context.Background(), target: "t", session: &onceWaiter{},
+		stdout: strings.NewReader(""), stderr: &tailBuffer{max: maxStderr}}
+	done := make(chan error, 2)
+	go func() {
+		for range 2 {
+			_, err := c.Read(make([]byte, 1))
+			done <- err
+		}
+	}()
+	for i := range 2 {
+		select {
+		case err := <-done:
+			if err == nil || errors.Is(err, io.EOF) {
+				t.Errorf("read %d = %v, want the command's failure", i+1, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("read %d blocked", i+1)
 		}
 	}
 }

@@ -290,6 +290,15 @@ func RunSSHCommand(ctx context.Context, dialConfig SSHDialConfig, sshContext *Gl
 	return stdout.String(), stderr.String(), nil
 }
 
+// ExitStatus is the exit status of the remote command err reports, or -1 if it reports none.
+func ExitStatus(err error) int {
+	var exit *gossh.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitStatus()
+	}
+	return -1
+}
+
 func (t *scpTransfer) close() {
 	close(t.done)
 	t.session.Close()
