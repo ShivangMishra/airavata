@@ -21,9 +21,11 @@
 package server_test
 
 import (
+	"fmt"
 	iamrepo "github.com/apache/airavata/api/iam/repository"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -379,5 +381,22 @@ func TestRepointingAStorageForgetsItsProductsVerification(t *testing.T) {
 	h.mustDo(http.MethodPut, "/api/v1/data-storages/"+storageID, tokenAlice, body, http.StatusOK)
 	if verified() {
 		t.Error("re-pointing the storage kept its product's verification")
+	}
+}
+
+// Verify says what the owner can fix: an endpoint whose TLS certificate is not trusted is
+// reported as such, not as a rejected credential.
+func TestVerifyNamesAnUntrustedCertificate(t *testing.T) {
+	h := newHarness(t)
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	cred := h.seedCredential("tls", tokenAlice)
+	body := s3StorageBody("tls", "bucket", cred)
+	body["config"] = map[string]any{"bucket": "bucket", "endpoint": srv.URL, "forcePathStyle": true}
+	id := h.mustDo(http.MethodPost, "/api/v1/data-storages", tokenAlice, body, http.StatusCreated)["dataId"].(string)
+	out := h.mustDo(http.MethodPost, "/api/v1/data-storages/"+id+"/verify", tokenAlice, nil, http.StatusOK)
+	e, _ := out["error"].(map[string]any)
+	if out["ok"] != false || e["class"] != "AUTH" || !strings.Contains(fmt.Sprint(e["message"]), "TLS certificate is not trusted") {
+		t.Errorf("verify against an untrusted certificate = %v", out)
 	}
 }

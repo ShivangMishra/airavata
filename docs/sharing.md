@@ -15,7 +15,7 @@ Four kinds of record, each reached under its own collection:
 | Virtual data directory | `VIRTUAL_DATA_DIRECTORY` | `/api/v1/virtual-data-directories/{virtualDataDirectoryId}/shares` |
 | [Slurm cluster config](api.md#slurm-cluster-configs) | `SLURM_CLUSTER_CONFIG` | `/api/v1/slurm-cluster-configs/{slurmClusterConfigId}/shares` |
 
-`READ` on a data storage lets the grantee register products on it and read them. Writing a product's bytes (uploading, or a run staging out to it) also needs the caller or the product's owner to hold `WRITE` on the storage, so `READ` on a storage never turns into a write through a product. A product its storage's owner shares for `WRITE` stays writable by the grantee with no share on the storage.
+`READ` on a data storage lets the grantee register products on it and read them. Writing a product's bytes (uploading, an upload plan, a run staging out to it) also needs the caller or the product's owner to hold `WRITE` on the storage, so `READ` on a storage never turns into a write through a product. A product its storage's owner shares for `WRITE` stays writable by the grantee with no share on the storage.
 
 A data product tracked in place (`dataStorageType: HPC`, an output registered where a run wrote it) sits in the run's directory on the cluster and is reached by logging in as its cluster config. Sharing it lets the grantee read or, with `WRITE`, overwrite that one file through the config owner's cluster login, without a share on the config itself.
 
@@ -195,7 +195,7 @@ curl -s -X DELETE localhost:9095/api/v1/data-products/"$DATA_PRODUCT_ID"/shares/
   -H "Authorization: Bearer $TOKEN"
 ```
 
-Returns `204 No Content`. Access ends immediately, with one exception: a run already launched with the share keeps staging the products it was launched with (a retry checks `WRITE` on its outputs again, not its inputs).
+Returns `204 No Content`. Access ends immediately, with two exceptions: a signed URL issued before the revoke works until it expires (at most 15 minutes), and a run already launched with the share keeps staging the products it was launched with (a retry checks `WRITE` on its outputs again, not its inputs).
 
 ### Find what has been shared with you
 

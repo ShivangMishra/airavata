@@ -1386,6 +1386,10 @@ GET    /api/v1/data-storages/{dataStorageId}                   (READ)
 PUT    /api/v1/data-storages/{dataStorageId}                   (WRITE; see below)
 DELETE /api/v1/data-storages/{dataStorageId}                   (owner)
 
+GET    /api/v1/data-storages/kinds                             (any authenticated caller)
+POST   /api/v1/data-storages/{dataStorageId}/verify            (WRITE)
+GET    /api/v1/data-storages/{dataStorageId}/objects           (READ)
+
 GET|POST /api/v1/data-storages/{dataStorageId}/shares          (owner)
 PUT|DELETE /api/v1/data-storages/{dataStorageId}/shares/{sharingId} (owner)
 ```
@@ -1431,9 +1435,51 @@ curl -s -X POST localhost:9095/api/v1/data-storages \
 
 Credentials appear only as their public summaries. `createdAt` is `0` for storages registered before kinds existed.
 
-**Who may change what.** Standing works as below. On `PUT`, `kind` cannot change. For an SSH-family storage a `WRITE` grantee may change everything, as on `/scp-data-storages`. For any other kind, changing `config` or the credential needs the owner — not a grantee and not an admin, who may rename it only — so nobody else can point the owner's credential at an endpoint of their choosing. A `PUT` that changes `config` points the storage somewhere else, so it also clears what transfers verified on its products (`sizeBytes`, `checksum`, `versionId`, `verifiedAt`); the next upload or stage-out records them again. A rename keeps them.
+**Who may change what.** Standing works as below. On `PUT`, `kind` cannot change. For an SSH-family storage a `WRITE` grantee may change everything, as on `/scp-data-storages`. For any other kind, changing `config` or the credential needs the owner — not a grantee and not an admin, who may rename it only — so nobody else can point the owner's credential at an endpoint of their choosing. A `PUT` that changes `config` points the storage somewhere else, so it also clears what transfers verified on its products (`sizeBytes`, `checksum`, `versionId`, `verifiedAt`); verify a product again to record it. A rename keeps them.
 
 `DELETE` is `409 Conflict` while the storage holds products or is used by a run that has not finished, and takes its shares with it. A generic credential cannot be deleted while a storage presents it.
+
+### Storage kinds
+
+`GET /api/v1/data-storages/kinds` lists the kinds this server has a driver for, so a client can build its registration form instead of hard-coding protocols:
+
+```json
+[
+  { "kind": "S3", "credentialKinds": ["AWS_ACCESS_KEY"], "usesSshCredential": false, "configSchema": { "type": "object", "required": ["bucket"], "properties": { "bucket": { "type": "string" } } } },
+  { "kind": "SCP", "credentialKinds": [], "usesSshCredential": true, "configSchema": { "type": "object", "required": ["host", "loginUser"] } }
+]
+```
+
+`configSchema` is the JSON Schema of `config` (shortened above). Any authenticated caller may read it.
+
+### Verify a Data Storage
+
+`POST /api/v1/data-storages/{dataStorageId}/verify` opens the storage with its registered credential and reads from it: it lists one entry of a bucket, or of an SCP storage's root directory (a root path that does not exist is `NOT_FOUND`). It needs `WRITE`, because it acts with the owner's credential. The answer is always `200` with what happened:
+
+```json
+{ "ok": true, "signedReads": true, "uploadPlans": true }
+{ "ok": false, "error": { "class": "AUTH", "message": "the storage rejected the credential" }, "signedReads": false, "uploadPlans": false }
+```
+
+`error.class` is one of `NOT_FOUND` (no such bucket or root), `PERMISSION`, `AUTH` (the credential was rejected, or an S3 endpoint's TLS certificate is not trusted: check `caBundle`), `UNSUPPORTED`, `INVALID` (including an S3 endpoint or region whose host name does not exist), `TRANSIENT` or `UNKNOWN`. The message never carries the provider's own error, which can name URLs and accounts; where Airavata can say what to fix (an untrusted TLS certificate, a host name that does not resolve) it says so in its own words. `signedReads` and `uploadPlans` say whether clients can download and upload directly with [signed URLs](#signed-urls-and-direct-uploads); they follow the credential, not only the kind (an anonymous S3 storage signs reads only; SCP signs nothing).
+
+### Browse a Data Storage
+
+```
+GET /api/v1/data-storages/{dataStorageId}/objects?prefix=runs/&pageSize=100&pageToken=…
+```
+
+Lists one level under `prefix` (default: the storage's root), to pick a path when registering a product. Needs `READ` on the storage. Paths are relative to the storage's root or prefix; sub-levels come back in `prefixes`, each ending in `/`. Pass `nextPageToken` back as `pageToken` for the next page; `pageSize` is 1–1000 (default 1000).
+
+```json
+{
+  "objects": [ { "path": "runs/x.csv", "size": 8, "modified": 1795392000000 } ],
+  "prefixes": [ "runs/2026/" ],
+  "nextPageToken": "…"
+}
+```
+
+On an SCP storage each page lists one directory on the host with `find`, sorted there and following symbolic links; a page beyond the directory's first 100000 entries is `409`. A root path that does not exist is `404`; a missing directory below it lists as empty, as a missing S3 prefix does. A storage that cannot list is `409`.
 
 ## SCP Data Storages
 
@@ -1694,7 +1740,7 @@ A raw body with a `Content-Length` is streamed straight to the storage. A multip
 }
 ```
 
-`sizeBytes`, `checksum` (`sha256:<hex>` or `crc32c:<base64>`), `versionId` and `verifiedAt` are server-maintained: they record what the last upload or stage-out proved about the content, and cannot be set by a request. Changing a product's `path`, `dataStorageId` or `isFile` clears them.
+`sizeBytes`, `checksum` (`sha256:<hex>` or `crc32c:<base64>`), `versionId` and `verifiedAt` are server-maintained: they record what the last upload, stage-out or [verification](#verify-a-data-product) proved about the content, and cannot be set by a request. Changing a product's `path`, `dataStorageId` or `isFile` clears them.
 
 A successful upload, or a run's stage-out to the product (or its output tracked in place being found), is what moves a product from `REGISTERD` to `PROVISIONED` — the data it was registered for is now where it says. A failed one leaves the status alone: the response already reports the failure, and a transfer that could not reach the host says nothing about whatever was provisioned there before.
 
@@ -1710,6 +1756,58 @@ A successful upload, or a run's stage-out to the product (or its output tracked 
 | `502` | the storage host could not be reached, or the transfer failed |
 
 A `502` is the host's failure rather than the request's; the underlying error is logged server-side and kept out of the response body.
+
+### Signed URLs and Direct Uploads
+
+```
+POST   /api/v1/data-products/{dataProductId}/download-url                       (READ)
+POST   /api/v1/data-products/{dataProductId}/upload-url                         (WRITE)
+POST   /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts        (WRITE)
+POST   /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete     (WRITE)
+DELETE /api/v1/data-products/{dataProductId}/upload-url/{uploadId}              (WRITE)
+```
+
+`/content` carries every byte through the server. On a storage whose credential can sign (S3 with an access key), these routes let a client move the bytes straight to and from the storage instead. They are checked exactly as `/content` is — on the product only — so a `READ` grantee can download without seeing the storage or its credential. A signed request is a bearer capability for 15 minutes: anyone holding it can use it, so do not log or share it. The server never logs or stores one.
+
+**Download.** `download-url` answers with one request to send as given:
+
+```json
+{ "url": "https://bucket.s3.us-east-1.amazonaws.com/lab/runs/x.csv?X-Amz-Algorithm=…", "method": "GET", "expiresAt": 1795392900000 }
+```
+
+The signed URL downloads as an attachment named after the product's file. On an anonymous (public) bucket it is the object's plain URL instead, with no signature, so it does not expire and the browser may show the file inline. `404` when nothing is stored at the product's path. A storage that cannot sign is `409`, pointing at `/content`.
+
+**Upload.** `upload-url` takes `{"size": <bytes>, "sha256": "<hex>"}` (`sha256` optional) and answers with a plan whose `kind` says what to do:
+
+| `kind` | What the client does |
+|---|---|
+| `SINGLE_PUT` | Send the content as `put` describes (`url`, `method`, and every header in `headers`), then `POST` to `verifyUrl` to record it. Used up to 64 MiB. A given `sha256` is signed into the request, so the storage rejects different bytes |
+| `S3_MULTIPART` | Upload `partCount` parts of `partSize` bytes (the last one shorter). Ask `partsUrl` to sign them, `PUT` each, then `POST` the parts to `completeUrl`. Part size grows with the object so it never needs more than 10,000 parts; objects up to 5 TiB |
+| `RELAY` | The storage cannot sign: `PUT` the bytes to `contentUrl` |
+
+Signing parts — each part's CRC32C (base64 of the big-endian four bytes, as S3 reports it) is signed in, so the storage rejects a corrupt part. Up to 10,000 parts per request; re-ask for parts whose URLs expired:
+
+```bash
+curl -s -X POST localhost:9095/api/v1/data-products/"$ID"/upload-url/"$UPLOAD_ID"/parts \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"parts":[{"number":1,"size":8388608,"crc32c":"yZRlqg=="}]}'
+# {"parts":[{"number":1,"url":"…","method":"PUT","headers":{"X-Amz-Checksum-Crc32c":"yZRlqg=="},"expiresAt":…}]}
+```
+
+Completing — the `ETag` each part's `PUT` returned, and the whole object's CRC32C, which the storage checks where it supports full-object checksums:
+
+```bash
+curl -s -X POST localhost:9095/api/v1/data-products/"$ID"/upload-url/"$UPLOAD_ID"/complete \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"parts":[{"number":1,"etag":"\"…\"","crc32c":"yZRlqg=="}],"crc32c":"…"}'
+```
+
+The answer is the product, now `PROVISIONED`, with what the storage verified — as after an upload through `/content`. `DELETE .../upload-url/{uploadId}` abandons an upload and frees its parts. The server keeps no record of planned uploads, so one that is neither completed nor aborted keeps costing storage: give the bucket a lifecycle rule that aborts incomplete multipart uploads ([data-product.md](data-product.md#s3-storage)). Nothing checks that the parts add up to the planned `size`; the product records what the storage reports on completion. Completion, like `/verify`, is `409` when the product was re-pointed or deleted meanwhile.
+
+### Verify a Data Product
+
+`POST /api/v1/data-products/{dataProductId}/verify` looks at what is stored at the product's path and records it: `sizeBytes`, `versionId`, `verifiedAt`, and `checksum` when the storage can prove one (an S3 object's own full-object checksum, or a SHA-256 computed on an SSH host for files up to 1 GiB). A checksum it cannot prove is cleared rather than kept, since the bytes may have changed. It moves the product to `PROVISIONED`. It needs `WRITE` on the product, because it changes the record, and only a file product can be verified. Nothing at the path is `404`.
+
 
 ### Share a Data Product
 

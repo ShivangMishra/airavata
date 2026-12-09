@@ -200,25 +200,25 @@ func (e DataStagingTaskResponseRelayMode) Valid() bool {
 
 // Defines values for DataStagingTaskResponseStrategy.
 const (
-	DIRECT     DataStagingTaskResponseStrategy = "DIRECT"
-	INPLACE    DataStagingTaskResponseStrategy = "IN_PLACE"
-	MOUNT      DataStagingTaskResponseStrategy = "MOUNT"
-	RELAY      DataStagingTaskResponseStrategy = "RELAY"
-	SERVERCOPY DataStagingTaskResponseStrategy = "SERVER_COPY"
+	DataStagingTaskResponseStrategyDIRECT     DataStagingTaskResponseStrategy = "DIRECT"
+	DataStagingTaskResponseStrategyINPLACE    DataStagingTaskResponseStrategy = "IN_PLACE"
+	DataStagingTaskResponseStrategyMOUNT      DataStagingTaskResponseStrategy = "MOUNT"
+	DataStagingTaskResponseStrategyRELAY      DataStagingTaskResponseStrategy = "RELAY"
+	DataStagingTaskResponseStrategySERVERCOPY DataStagingTaskResponseStrategy = "SERVER_COPY"
 )
 
 // Valid indicates whether the value is a known member of the DataStagingTaskResponseStrategy enum.
 func (e DataStagingTaskResponseStrategy) Valid() bool {
 	switch e {
-	case DIRECT:
+	case DataStagingTaskResponseStrategyDIRECT:
 		return true
-	case INPLACE:
+	case DataStagingTaskResponseStrategyINPLACE:
 		return true
-	case MOUNT:
+	case DataStagingTaskResponseStrategyMOUNT:
 		return true
-	case RELAY:
+	case DataStagingTaskResponseStrategyRELAY:
 		return true
-	case SERVERCOPY:
+	case DataStagingTaskResponseStrategySERVERCOPY:
 		return true
 	default:
 		return false
@@ -636,6 +636,39 @@ func (e SlurmClusterConfigResponsePermission) Valid() bool {
 	}
 }
 
+// Defines values for StorageVerifyResponseErrorClass.
+const (
+	AUTH        StorageVerifyResponseErrorClass = "AUTH"
+	INVALID     StorageVerifyResponseErrorClass = "INVALID"
+	NOTFOUND    StorageVerifyResponseErrorClass = "NOT_FOUND"
+	PERMISSION  StorageVerifyResponseErrorClass = "PERMISSION"
+	TRANSIENT   StorageVerifyResponseErrorClass = "TRANSIENT"
+	UNKNOWN     StorageVerifyResponseErrorClass = "UNKNOWN"
+	UNSUPPORTED StorageVerifyResponseErrorClass = "UNSUPPORTED"
+)
+
+// Valid indicates whether the value is a known member of the StorageVerifyResponseErrorClass enum.
+func (e StorageVerifyResponseErrorClass) Valid() bool {
+	switch e {
+	case AUTH:
+		return true
+	case INVALID:
+		return true
+	case NOTFOUND:
+		return true
+	case PERMISSION:
+		return true
+	case TRANSIENT:
+		return true
+	case UNKNOWN:
+		return true
+	case UNSUPPORTED:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TemplateInputType.
 const (
 	TemplateInputTypeBOOLEAN   TemplateInputType = "BOOLEAN"
@@ -684,6 +717,27 @@ func (e TemplateOutputType) Valid() bool {
 	case TemplateOutputTypeFILE:
 		return true
 	case TemplateOutputTypeFILELIST:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UploadPlanResponseKind.
+const (
+	UploadPlanResponseKindRELAY       UploadPlanResponseKind = "RELAY"
+	UploadPlanResponseKindS3MULTIPART UploadPlanResponseKind = "S3_MULTIPART"
+	UploadPlanResponseKindSINGLEPUT   UploadPlanResponseKind = "SINGLE_PUT"
+)
+
+// Valid indicates whether the value is a known member of the UploadPlanResponseKind enum.
+func (e UploadPlanResponseKind) Valid() bool {
+	switch e {
+	case UploadPlanResponseKindRELAY:
+		return true
+	case UploadPlanResponseKindS3MULTIPART:
+		return true
+	case UploadPlanResponseKindSINGLEPUT:
 		return true
 	default:
 		return false
@@ -948,6 +1002,17 @@ type ClusterPartitionResponse struct {
 	Name             string              `json:"name"`
 	Nodes            *string             `json:"nodes,omitempty"`
 	PartitionId      openapi_types.UUID  `json:"partitionId"`
+}
+
+// CompleteUploadRequest defines model for CompleteUploadRequest.
+type CompleteUploadRequest struct {
+	// Crc32c The whole object's CRC32C
+	Crc32c *string `json:"crc32c,omitempty"`
+	Parts  []struct {
+		Crc32c *string `json:"crc32c,omitempty"`
+		Etag   string  `json:"etag"`
+		Number int     `json:"number"`
+	} `json:"parts"`
 }
 
 // CredentialKind defines model for CredentialKind.
@@ -1599,6 +1664,17 @@ type ShareUpdate struct {
 // ShareUpdatePermission defines model for ShareUpdate.Permission.
 type ShareUpdatePermission string
 
+// SignedRequest A bearer capability for one request to the storage. Never log it.
+type SignedRequest struct {
+	// ExpiresAt Unix milliseconds
+	ExpiresAt int64 `json:"expiresAt"`
+
+	// Headers Every header to send with the request.
+	Headers *map[string]string `json:"headers,omitempty"`
+	Method  string             `json:"method"`
+	Url     string             `json:"url"`
+}
+
 // SlurmClusterConfigRequest The create/update payload for a cluster login config. There is no owner field.
 type SlurmClusterConfigRequest struct {
 	Description    *string            `json:"description,omitempty"`
@@ -1684,6 +1760,40 @@ type StatusResponse struct {
 	Timestamp *int64 `json:"timestamp,omitempty"`
 }
 
+// StorageKindResponse defines model for StorageKindResponse.
+type StorageKindResponse struct {
+	// ConfigSchema JSON Schema of the kind's config
+	ConfigSchema      map[string]interface{} `json:"configSchema"`
+	CredentialKinds   []string               `json:"credentialKinds"`
+	Kind              string                 `json:"kind"`
+	UsesSshCredential bool                   `json:"usesSshCredential"`
+}
+
+// StorageObjectsResponse defines model for StorageObjectsResponse.
+type StorageObjectsResponse struct {
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+	Objects       []struct {
+		Modified *int64 `json:"modified,omitempty"`
+		Path     string `json:"path"`
+		Size     int64  `json:"size"`
+	} `json:"objects"`
+	Prefixes []string `json:"prefixes"`
+}
+
+// StorageVerifyResponse defines model for StorageVerifyResponse.
+type StorageVerifyResponse struct {
+	Error *struct {
+		Class   StorageVerifyResponseErrorClass `json:"class"`
+		Message string                          `json:"message"`
+	} `json:"error,omitempty"`
+	Ok          bool `json:"ok"`
+	SignedReads bool `json:"signedReads"`
+	UploadPlans bool `json:"uploadPlans"`
+}
+
+// StorageVerifyResponseErrorClass defines model for StorageVerifyResponse.Error.Class.
+type StorageVerifyResponseErrorClass string
+
 // TemplateInput One declared input, used for both reads and writes. `inputId` is echoed back
 // on reads but ignored on writes.
 type TemplateInput struct {
@@ -1731,6 +1841,54 @@ type TemplateResponse struct {
 	TemplateDescription *string            `json:"templateDescription,omitempty"`
 	TemplateId          openapi_types.UUID `json:"templateId"`
 	TemplateName        *string            `json:"templateName,omitempty"`
+}
+
+// UploadPartsRequest defines model for UploadPartsRequest.
+type UploadPartsRequest struct {
+	Parts []struct {
+		// Crc32c Base64 of the big-endian CRC32C
+		Crc32c string `json:"crc32c"`
+		Number int    `json:"number"`
+		Size   int64  `json:"size"`
+	} `json:"parts"`
+}
+
+// UploadPartsResponse defines model for UploadPartsResponse.
+type UploadPartsResponse struct {
+	Parts []struct {
+		// ExpiresAt Unix milliseconds
+		ExpiresAt int64 `json:"expiresAt"`
+
+		// Headers Every header to send with the request.
+		Headers *map[string]string `json:"headers,omitempty"`
+		Method  string             `json:"method"`
+		Number  int                `json:"number"`
+		Url     string             `json:"url"`
+	} `json:"parts"`
+}
+
+// UploadPlanResponse defines model for UploadPlanResponse.
+type UploadPlanResponse struct {
+	CompleteUrl *string                `json:"completeUrl,omitempty"`
+	ContentUrl  *string                `json:"contentUrl,omitempty"`
+	Kind        UploadPlanResponseKind `json:"kind"`
+	PartCount   *int                   `json:"partCount,omitempty"`
+	PartSize    *int64                 `json:"partSize,omitempty"`
+	PartsUrl    *string                `json:"partsUrl,omitempty"`
+
+	// Put A bearer capability for one request to the storage. Never log it.
+	Put       *SignedRequest `json:"put,omitempty"`
+	UploadId  *string        `json:"uploadId,omitempty"`
+	VerifyUrl *string        `json:"verifyUrl,omitempty"`
+}
+
+// UploadPlanResponseKind defines model for UploadPlanResponse.Kind.
+type UploadPlanResponseKind string
+
+// UploadURLRequest defines model for UploadURLRequest.
+type UploadURLRequest struct {
+	Sha256 *string `json:"sha256,omitempty"`
+	Size   int64   `json:"size"`
 }
 
 // UserAccount A user as administrators see them in the user list, and callers see themselves.
@@ -1891,6 +2049,13 @@ type UploadDataProductContentMultipartBody struct {
 	File openapi_types.File `json:"file"`
 }
 
+// BrowseDataStorageParams defines parameters for BrowseDataStorage.
+type BrowseDataStorageParams struct {
+	Prefix    *string `form:"prefix,omitempty" json:"prefix,omitempty"`
+	PageToken *string `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+	PageSize  *int    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+}
+
 // ListProcessesParams defines parameters for ListProcesses.
 type ListProcessesParams struct {
 	// DeploymentId Return only the runs of this deployment.
@@ -1941,6 +2106,15 @@ type PostApiV1DataProductsDataProductIdSharesJSONRequestBody = ShareRequest
 
 // PutApiV1DataProductsDataProductIdSharesSharingIdJSONRequestBody defines body for PutApiV1DataProductsDataProductIdSharesSharingId for application/json ContentType.
 type PutApiV1DataProductsDataProductIdSharesSharingIdJSONRequestBody = ShareUpdate
+
+// PlanDataProductUploadJSONRequestBody defines body for PlanDataProductUpload for application/json ContentType.
+type PlanDataProductUploadJSONRequestBody = UploadURLRequest
+
+// CompleteDataProductUploadJSONRequestBody defines body for CompleteDataProductUpload for application/json ContentType.
+type CompleteDataProductUploadJSONRequestBody = CompleteUploadRequest
+
+// SignDataProductUploadPartsJSONRequestBody defines body for SignDataProductUploadParts for application/json ContentType.
+type SignDataProductUploadPartsJSONRequestBody = UploadPartsRequest
 
 // CreateDataStorageJSONRequestBody defines body for CreateDataStorage for application/json ContentType.
 type CreateDataStorageJSONRequestBody = DataStorageRequest
@@ -2416,6 +2590,17 @@ type ClientInterface interface {
 	// Corresponds with PUT /api/v1/data-products/{dataProductId}/content (the `UploadDataProductContent` operationId).
 	UploadDataProductContentWithBody(ctx context.Context, dataProductId DataProductId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SignDataProductDownload Sign a download of a data product
+	//
+	// Returns one request that reads the product's content straight from its storage,
+	// valid for 15 minutes. Requires a `READ` standing on the product only, as `/content`.
+	// A bearer capability: never log it. It downloads as an attachment; on an anonymous
+	// bucket it is the object's plain, unsigned URL. `404` when nothing is stored at the
+	// product's path. `409` when the storage cannot sign; use `/content`.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/download-url (the `SignDataProductDownload` operationId).
+	SignDataProductDownload(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetApiV1DataProductsDataProductIdShares List who has access to this data product
 	//
 	// Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -2460,6 +2645,84 @@ type ClientInterface interface {
 	// Corresponds with PUT /api/v1/data-products/{dataProductId}/shares/{sharingId} (the `PutApiV1DataProductsDataProductIdSharesSharingId` operationId).
 	PutApiV1DataProductsDataProductIdSharesSharingId(ctx context.Context, dataProductId DataProductId, sharingId SharingId, body PutApiV1DataProductsDataProductIdSharesSharingIdJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PlanDataProductUploadWithBody Plan an upload of a data product
+	//
+	// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+	// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+	// on the product, and `WRITE` on its storage for the caller or the product's owner.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+	PlanDataProductUploadWithBody(ctx context.Context, dataProductId DataProductId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PlanDataProductUpload Plan an upload of a data product
+	//
+	// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+	// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+	// on the product, and `WRITE` on its storage for the caller or the product's owner.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+	PlanDataProductUpload(ctx context.Context, dataProductId DataProductId, body PlanDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AbortDataProductUpload Abort a multipart upload
+	//
+	// Discards the upload and its parts. Requires a `WRITE` standing on the product.
+	//
+	// Corresponds with DELETE /api/v1/data-products/{dataProductId}/upload-url/{uploadId} (the `AbortDataProductUpload` operationId).
+	AbortDataProductUpload(ctx context.Context, dataProductId DataProductId, uploadId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CompleteDataProductUploadWithBody Complete a multipart upload
+	//
+	// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+	// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+	CompleteDataProductUploadWithBody(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CompleteDataProductUpload Complete a multipart upload
+	//
+	// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+	// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+	CompleteDataProductUpload(ctx context.Context, dataProductId DataProductId, uploadId string, body CompleteDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SignDataProductUploadPartsWithBody Sign parts of a multipart upload
+	//
+	// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+	// `WRITE` standing on the product.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+	SignDataProductUploadPartsWithBody(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SignDataProductUploadParts Sign parts of a multipart upload
+	//
+	// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+	// `WRITE` standing on the product.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+	SignDataProductUploadParts(ctx context.Context, dataProductId DataProductId, uploadId string, body SignDataProductUploadPartsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// VerifyDataProduct Verify a data product
+	//
+	// Stats the product's path and records `sizeBytes`, `versionId`, `verifiedAt` and a
+	// `checksum` when the storage proves one (otherwise clears it). Moves the product to
+	// `PROVISIONED`. Requires `WRITE`; file products only; `404` when nothing is stored.
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/verify (the `VerifyDataProduct` operationId).
+	VerifyDataProduct(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListDataStorages List all data storages
 	//
 	// Requires the `storage:list` permission.
@@ -2494,6 +2757,14 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/data-storages (the `CreateDataStorage` operationId).
 	CreateDataStorage(ctx context.Context, body CreateDataStorageJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListDataStorageKinds List supported storage kinds
+	//
+	// The kinds this server has a driver for, each with the JSON Schema of its
+	// `config` and the credential kinds it accepts. Any authenticated caller.
+	//
+	// Corresponds with GET /api/v1/data-storages/kinds (the `ListDataStorageKinds` operationId).
+	ListDataStorageKinds(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListMyDataStorages List the caller's data storages
 	//
@@ -2545,6 +2816,16 @@ type ClientInterface interface {
 	// Corresponds with PUT /api/v1/data-storages/{dataStorageId} (the `UpdateDataStorage` operationId).
 	UpdateDataStorage(ctx context.Context, dataStorageId DataStorageId, body UpdateDataStorageJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// BrowseDataStorage Browse a data storage
+	//
+	// Lists one level under `prefix`, relative to the storage's root or prefix.
+	// Requires a `READ` standing. On SCP each call lists one directory, sorted on the
+	// host and following symbolic links; a page beyond its first 100000 entries is
+	// `409`. A missing root path is `404`; a missing directory below it lists as empty.
+	//
+	// Corresponds with GET /api/v1/data-storages/{dataStorageId}/objects (the `BrowseDataStorage` operationId).
+	BrowseDataStorage(ctx context.Context, dataStorageId DataStorageId, params *BrowseDataStorageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetApiV1DataStoragesDataStorageIdShares List who has access to this data storage
 	//
 	// Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -2588,6 +2869,16 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /api/v1/data-storages/{dataStorageId}/shares/{sharingId} (the `PutApiV1DataStoragesDataStorageIdSharesSharingId` operationId).
 	PutApiV1DataStoragesDataStorageIdSharesSharingId(ctx context.Context, dataStorageId DataStorageId, sharingId SharingId, body PutApiV1DataStoragesDataStorageIdSharesSharingIdJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// VerifyDataStorage Verify a data storage
+	//
+	// Opens the storage with its registered credential and lists one entry at its
+	// root (bucket and prefix, or rootPath). Requires a `WRITE` standing. A storage
+	// failure is reported in the body, classified, never as the provider's own
+	// message: a missing bucket or rootPath is `NOT_FOUND`.
+	//
+	// Corresponds with POST /api/v1/data-storages/{dataStorageId}/verify (the `VerifyDataStorage` operationId).
+	VerifyDataStorage(ctx context.Context, dataStorageId DataStorageId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListGroups List all groups
 	//
@@ -4450,6 +4741,27 @@ func (c *Client) UploadDataProductContentWithBody(ctx context.Context, dataProdu
 	return c.Client.Do(req)
 }
 
+// SignDataProductDownload Sign a download of a data product
+//
+// Returns one request that reads the product's content straight from its storage,
+// valid for 15 minutes. Requires a `READ` standing on the product only, as `/content`.
+// A bearer capability: never log it. It downloads as an attachment; on an anonymous
+// bucket it is the object's plain, unsigned URL. `404` when nothing is stored at the
+// product's path. `409` when the storage cannot sign; use `/content`.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/download-url (the `SignDataProductDownload` operationId).
+func (c *Client) SignDataProductDownload(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSignDataProductDownloadRequest(c.Server, dataProductId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetApiV1DataProductsDataProductIdShares List who has access to this data product
 //
 // Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -4554,6 +4866,164 @@ func (c *Client) PutApiV1DataProductsDataProductIdSharesSharingId(ctx context.Co
 	return c.Client.Do(req)
 }
 
+// PlanDataProductUploadWithBody Plan an upload of a data product
+//
+// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+// on the product, and `WRITE` on its storage for the caller or the product's owner.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+func (c *Client) PlanDataProductUploadWithBody(ctx context.Context, dataProductId DataProductId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanDataProductUploadRequestWithBody(c.Server, dataProductId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PlanDataProductUpload Plan an upload of a data product
+//
+// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+// on the product, and `WRITE` on its storage for the caller or the product's owner.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+func (c *Client) PlanDataProductUpload(ctx context.Context, dataProductId DataProductId, body PlanDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPlanDataProductUploadRequest(c.Server, dataProductId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AbortDataProductUpload Abort a multipart upload
+//
+// Discards the upload and its parts. Requires a `WRITE` standing on the product.
+//
+// Corresponds with DELETE /api/v1/data-products/{dataProductId}/upload-url/{uploadId} (the `AbortDataProductUpload` operationId).
+func (c *Client) AbortDataProductUpload(ctx context.Context, dataProductId DataProductId, uploadId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAbortDataProductUploadRequest(c.Server, dataProductId, uploadId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CompleteDataProductUploadWithBody Complete a multipart upload
+//
+// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+func (c *Client) CompleteDataProductUploadWithBody(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCompleteDataProductUploadRequestWithBody(c.Server, dataProductId, uploadId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CompleteDataProductUpload Complete a multipart upload
+//
+// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+func (c *Client) CompleteDataProductUpload(ctx context.Context, dataProductId DataProductId, uploadId string, body CompleteDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCompleteDataProductUploadRequest(c.Server, dataProductId, uploadId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SignDataProductUploadPartsWithBody Sign parts of a multipart upload
+//
+// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+// `WRITE` standing on the product.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+func (c *Client) SignDataProductUploadPartsWithBody(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSignDataProductUploadPartsRequestWithBody(c.Server, dataProductId, uploadId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SignDataProductUploadParts Sign parts of a multipart upload
+//
+// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+// `WRITE` standing on the product.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+func (c *Client) SignDataProductUploadParts(ctx context.Context, dataProductId DataProductId, uploadId string, body SignDataProductUploadPartsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSignDataProductUploadPartsRequest(c.Server, dataProductId, uploadId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// VerifyDataProduct Verify a data product
+//
+// Stats the product's path and records `sizeBytes`, `versionId`, `verifiedAt` and a
+// `checksum` when the storage proves one (otherwise clears it). Moves the product to
+// `PROVISIONED`. Requires `WRITE`; file products only; `404` when nothing is stored.
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/verify (the `VerifyDataProduct` operationId).
+func (c *Client) VerifyDataProduct(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewVerifyDataProductRequest(c.Server, dataProductId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListDataStorages List all data storages
 //
 // Requires the `storage:list` permission.
@@ -4609,6 +5079,24 @@ func (c *Client) CreateDataStorageWithBody(ctx context.Context, contentType stri
 // Corresponds with POST /api/v1/data-storages (the `CreateDataStorage` operationId).
 func (c *Client) CreateDataStorage(ctx context.Context, body CreateDataStorageJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateDataStorageRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListDataStorageKinds List supported storage kinds
+//
+// The kinds this server has a driver for, each with the JSON Schema of its
+// `config` and the credential kinds it accepts. Any authenticated caller.
+//
+// Corresponds with GET /api/v1/data-storages/kinds (the `ListDataStorageKinds` operationId).
+func (c *Client) ListDataStorageKinds(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListDataStorageKindsRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -4729,6 +5217,26 @@ func (c *Client) UpdateDataStorage(ctx context.Context, dataStorageId DataStorag
 	return c.Client.Do(req)
 }
 
+// BrowseDataStorage Browse a data storage
+//
+// Lists one level under `prefix`, relative to the storage's root or prefix.
+// Requires a `READ` standing. On SCP each call lists one directory, sorted on the
+// host and following symbolic links; a page beyond its first 100000 entries is
+// `409`. A missing root path is `404`; a missing directory below it lists as empty.
+//
+// Corresponds with GET /api/v1/data-storages/{dataStorageId}/objects (the `BrowseDataStorage` operationId).
+func (c *Client) BrowseDataStorage(ctx context.Context, dataStorageId DataStorageId, params *BrowseDataStorageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewBrowseDataStorageRequest(c.Server, dataStorageId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetApiV1DataStoragesDataStorageIdShares List who has access to this data storage
 //
 // Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -4823,6 +5331,26 @@ func (c *Client) PutApiV1DataStoragesDataStorageIdSharesSharingIdWithBody(ctx co
 // Corresponds with PUT /api/v1/data-storages/{dataStorageId}/shares/{sharingId} (the `PutApiV1DataStoragesDataStorageIdSharesSharingId` operationId).
 func (c *Client) PutApiV1DataStoragesDataStorageIdSharesSharingId(ctx context.Context, dataStorageId DataStorageId, sharingId SharingId, body PutApiV1DataStoragesDataStorageIdSharesSharingIdJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPutApiV1DataStoragesDataStorageIdSharesSharingIdRequest(c.Server, dataStorageId, sharingId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// VerifyDataStorage Verify a data storage
+//
+// Opens the storage with its registered credential and lists one entry at its
+// root (bucket and prefix, or rootPath). Requires a `WRITE` standing. A storage
+// failure is reported in the body, classified, never as the provider's own
+// message: a missing bucket or rootPath is `NOT_FOUND`.
+//
+// Corresponds with POST /api/v1/data-storages/{dataStorageId}/verify (the `VerifyDataStorage` operationId).
+func (c *Client) VerifyDataStorage(ctx context.Context, dataStorageId DataStorageId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewVerifyDataStorageRequest(c.Server, dataStorageId)
 	if err != nil {
 		return nil, err
 	}
@@ -8494,6 +9022,40 @@ func NewUploadDataProductContentRequestWithBody(server string, dataProductId Dat
 	return req, nil
 }
 
+// NewSignDataProductDownloadRequest constructs an http.Request for the SignDataProductDownload method
+func NewSignDataProductDownloadRequest(server string, dataProductId DataProductId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataProductId", dataProductId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-products/%s/download-url", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetApiV1DataProductsDataProductIdSharesRequest constructs an http.Request for the GetApiV1DataProductsDataProductIdShares method
 func NewGetApiV1DataProductsDataProductIdSharesRequest(server string, dataProductId DataProductId) (*http.Request, error) {
 	var err error
@@ -8670,6 +9232,236 @@ func NewPutApiV1DataProductsDataProductIdSharesSharingIdRequestWithBody(server s
 	return req, nil
 }
 
+// NewPlanDataProductUploadRequest calls the generic PlanDataProductUpload builder with application/json body
+func NewPlanDataProductUploadRequest(server string, dataProductId DataProductId, body PlanDataProductUploadJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPlanDataProductUploadRequestWithBody(server, dataProductId, "application/json", bodyReader)
+}
+
+// NewPlanDataProductUploadRequestWithBody constructs an http.Request for the PlanDataProductUpload method, with any body, and a specified content type
+func NewPlanDataProductUploadRequestWithBody(server string, dataProductId DataProductId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataProductId", dataProductId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-products/%s/upload-url", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAbortDataProductUploadRequest constructs an http.Request for the AbortDataProductUpload method
+func NewAbortDataProductUploadRequest(server string, dataProductId DataProductId, uploadId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataProductId", dataProductId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "uploadId", uploadId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-products/%s/upload-url/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCompleteDataProductUploadRequest calls the generic CompleteDataProductUpload builder with application/json body
+func NewCompleteDataProductUploadRequest(server string, dataProductId DataProductId, uploadId string, body CompleteDataProductUploadJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCompleteDataProductUploadRequestWithBody(server, dataProductId, uploadId, "application/json", bodyReader)
+}
+
+// NewCompleteDataProductUploadRequestWithBody constructs an http.Request for the CompleteDataProductUpload method, with any body, and a specified content type
+func NewCompleteDataProductUploadRequestWithBody(server string, dataProductId DataProductId, uploadId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataProductId", dataProductId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "uploadId", uploadId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-products/%s/upload-url/%s/complete", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSignDataProductUploadPartsRequest calls the generic SignDataProductUploadParts builder with application/json body
+func NewSignDataProductUploadPartsRequest(server string, dataProductId DataProductId, uploadId string, body SignDataProductUploadPartsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSignDataProductUploadPartsRequestWithBody(server, dataProductId, uploadId, "application/json", bodyReader)
+}
+
+// NewSignDataProductUploadPartsRequestWithBody constructs an http.Request for the SignDataProductUploadParts method, with any body, and a specified content type
+func NewSignDataProductUploadPartsRequestWithBody(server string, dataProductId DataProductId, uploadId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataProductId", dataProductId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "uploadId", uploadId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-products/%s/upload-url/%s/parts", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewVerifyDataProductRequest constructs an http.Request for the VerifyDataProduct method
+func NewVerifyDataProductRequest(server string, dataProductId DataProductId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataProductId", dataProductId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-products/%s/verify", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListDataStoragesRequest constructs an http.Request for the ListDataStorages method
 func NewListDataStoragesRequest(server string) (*http.Request, error) {
 	var err error
@@ -8733,6 +9525,33 @@ func NewCreateDataStorageRequestWithBody(server string, contentType string, body
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListDataStorageKindsRequest constructs an http.Request for the ListDataStorageKinds method
+func NewListDataStorageKindsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-storages/kinds")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -8902,6 +9721,91 @@ func NewUpdateDataStorageRequestWithBody(server string, dataStorageId DataStorag
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewBrowseDataStorageRequest constructs an http.Request for the BrowseDataStorage method
+func NewBrowseDataStorageRequest(server string, dataStorageId DataStorageId, params *BrowseDataStorageParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataStorageId", dataStorageId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-storages/%s/objects", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Prefix != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "prefix", *params.Prefix, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.PageToken != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "pageToken", *params.PageToken, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.PageSize != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "pageSize", *params.PageSize, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -9078,6 +9982,40 @@ func NewPutApiV1DataStoragesDataStorageIdSharesSharingIdRequestWithBody(server s
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewVerifyDataStorageRequest constructs an http.Request for the VerifyDataStorage method
+func NewVerifyDataStorageRequest(server string, dataStorageId DataStorageId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "dataStorageId", dataStorageId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/data-storages/%s/verify", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -13789,6 +14727,19 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /api/v1/data-products/{dataProductId}/content (the `UploadDataProductContent` operationId).
 	UploadDataProductContentWithBodyWithResponse(ctx context.Context, dataProductId DataProductId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UploadDataProductContentResponse, error)
 
+	// SignDataProductDownloadWithResponse Sign a download of a data product
+	//
+	// Returns one request that reads the product's content straight from its storage,
+	// valid for 15 minutes. Requires a `READ` standing on the product only, as `/content`.
+	// A bearer capability: never log it. It downloads as an attachment; on an anonymous
+	// bucket it is the object's plain, unsigned URL. `404` when nothing is stored at the
+	// product's path. `409` when the storage cannot sign; use `/content`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/download-url (the `SignDataProductDownload` operationId).
+	SignDataProductDownloadWithResponse(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*SignDataProductDownloadResponse, error)
+
 	// GetApiV1DataProductsDataProductIdSharesWithResponse List who has access to this data product
 	//
 	// Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -13837,6 +14788,88 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /api/v1/data-products/{dataProductId}/shares/{sharingId} (the `PutApiV1DataProductsDataProductIdSharesSharingId` operationId).
 	PutApiV1DataProductsDataProductIdSharesSharingIdWithResponse(ctx context.Context, dataProductId DataProductId, sharingId SharingId, body PutApiV1DataProductsDataProductIdSharesSharingIdJSONRequestBody, reqEditors ...RequestEditorFn) (*PutApiV1DataProductsDataProductIdSharesSharingIdResponse, error)
 
+	// PlanDataProductUploadWithBodyWithResponse Plan an upload of a data product
+	//
+	// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+	// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+	// on the product, and `WRITE` on its storage for the caller or the product's owner.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+	PlanDataProductUploadWithBodyWithResponse(ctx context.Context, dataProductId DataProductId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanDataProductUploadResponse, error)
+
+	// PlanDataProductUploadWithResponse Plan an upload of a data product
+	//
+	// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+	// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+	// on the product, and `WRITE` on its storage for the caller or the product's owner.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+	PlanDataProductUploadWithResponse(ctx context.Context, dataProductId DataProductId, body PlanDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanDataProductUploadResponse, error)
+
+	// AbortDataProductUploadWithResponse Abort a multipart upload
+	//
+	// Discards the upload and its parts. Requires a `WRITE` standing on the product.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/data-products/{dataProductId}/upload-url/{uploadId} (the `AbortDataProductUpload` operationId).
+	AbortDataProductUploadWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, reqEditors ...RequestEditorFn) (*AbortDataProductUploadResponse, error)
+
+	// CompleteDataProductUploadWithBodyWithResponse Complete a multipart upload
+	//
+	// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+	// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+	CompleteDataProductUploadWithBodyWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CompleteDataProductUploadResponse, error)
+
+	// CompleteDataProductUploadWithResponse Complete a multipart upload
+	//
+	// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+	// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+	CompleteDataProductUploadWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, body CompleteDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*CompleteDataProductUploadResponse, error)
+
+	// SignDataProductUploadPartsWithBodyWithResponse Sign parts of a multipart upload
+	//
+	// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+	// `WRITE` standing on the product.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+	SignDataProductUploadPartsWithBodyWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SignDataProductUploadPartsResponse, error)
+
+	// SignDataProductUploadPartsWithResponse Sign parts of a multipart upload
+	//
+	// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+	// `WRITE` standing on the product.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+	SignDataProductUploadPartsWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, body SignDataProductUploadPartsJSONRequestBody, reqEditors ...RequestEditorFn) (*SignDataProductUploadPartsResponse, error)
+
+	// VerifyDataProductWithResponse Verify a data product
+	//
+	// Stats the product's path and records `sizeBytes`, `versionId`, `verifiedAt` and a
+	// `checksum` when the storage proves one (otherwise clears it). Moves the product to
+	// `PROVISIONED`. Requires `WRITE`; file products only; `404` when nothing is stored.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-products/{dataProductId}/verify (the `VerifyDataProduct` operationId).
+	VerifyDataProductWithResponse(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*VerifyDataProductResponse, error)
+
 	// ListDataStoragesWithResponse List all data storages
 	//
 	// Requires the `storage:list` permission.
@@ -13873,6 +14906,16 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/data-storages (the `CreateDataStorage` operationId).
 	CreateDataStorageWithResponse(ctx context.Context, body CreateDataStorageJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateDataStorageResponse, error)
+
+	// ListDataStorageKindsWithResponse List supported storage kinds
+	//
+	// The kinds this server has a driver for, each with the JSON Schema of its
+	// `config` and the credential kinds it accepts. Any authenticated caller.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/data-storages/kinds (the `ListDataStorageKinds` operationId).
+	ListDataStorageKindsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListDataStorageKindsResponse, error)
 
 	// ListMyDataStoragesWithResponse List the caller's data storages
 	//
@@ -13932,6 +14975,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /api/v1/data-storages/{dataStorageId} (the `UpdateDataStorage` operationId).
 	UpdateDataStorageWithResponse(ctx context.Context, dataStorageId DataStorageId, body UpdateDataStorageJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateDataStorageResponse, error)
 
+	// BrowseDataStorageWithResponse Browse a data storage
+	//
+	// Lists one level under `prefix`, relative to the storage's root or prefix.
+	// Requires a `READ` standing. On SCP each call lists one directory, sorted on the
+	// host and following symbolic links; a page beyond its first 100000 entries is
+	// `409`. A missing root path is `404`; a missing directory below it lists as empty.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/data-storages/{dataStorageId}/objects (the `BrowseDataStorage` operationId).
+	BrowseDataStorageWithResponse(ctx context.Context, dataStorageId DataStorageId, params *BrowseDataStorageParams, reqEditors ...RequestEditorFn) (*BrowseDataStorageResponse, error)
+
 	// GetApiV1DataStoragesDataStorageIdSharesWithResponse List who has access to this data storage
 	//
 	// Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -13979,6 +15034,18 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /api/v1/data-storages/{dataStorageId}/shares/{sharingId} (the `PutApiV1DataStoragesDataStorageIdSharesSharingId` operationId).
 	PutApiV1DataStoragesDataStorageIdSharesSharingIdWithResponse(ctx context.Context, dataStorageId DataStorageId, sharingId SharingId, body PutApiV1DataStoragesDataStorageIdSharesSharingIdJSONRequestBody, reqEditors ...RequestEditorFn) (*PutApiV1DataStoragesDataStorageIdSharesSharingIdResponse, error)
+
+	// VerifyDataStorageWithResponse Verify a data storage
+	//
+	// Opens the storage with its registered credential and lists one entry at its
+	// root (bucket and prefix, or rootPath). Requires a `WRITE` standing. A storage
+	// failure is reported in the body, classified, never as the provider's own
+	// message: a missing bucket or rootPath is `NOT_FOUND`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/data-storages/{dataStorageId}/verify (the `VerifyDataStorage` operationId).
+	VerifyDataStorageWithResponse(ctx context.Context, dataStorageId DataStorageId, reqEditors ...RequestEditorFn) (*VerifyDataStorageResponse, error)
 
 	// ListGroupsWithResponse List all groups
 	//
@@ -17160,6 +18227,103 @@ func (r UploadDataProductContentResponse) ContentType() string {
 	return ""
 }
 
+// SignDataProductDownloadResponse401Headers the declared response headers of an HTTP 401 response for SignDataProductDownload
+type SignDataProductDownloadResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type SignDataProductDownloadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SignedRequest
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *SignDataProductDownloadResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON200() *SignedRequest {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r SignDataProductDownloadResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r SignDataProductDownloadResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SignDataProductDownloadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SignDataProductDownloadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SignDataProductDownloadResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetApiV1DataProductsDataProductIdSharesResponse401Headers the declared response headers of an HTTP 401 response for GetApiV1DataProductsDataProductIdShares
 type GetApiV1DataProductsDataProductIdSharesResponse401Headers struct {
 	WWWAuthenticate *string
@@ -17506,6 +18670,484 @@ func (r PutApiV1DataProductsDataProductIdSharesSharingIdResponse) ContentType() 
 	return ""
 }
 
+// PlanDataProductUploadResponse401Headers the declared response headers of an HTTP 401 response for PlanDataProductUpload
+type PlanDataProductUploadResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type PlanDataProductUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UploadPlanResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *PlanDataProductUploadResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON200() *UploadPlanResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r PlanDataProductUploadResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r PlanDataProductUploadResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PlanDataProductUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PlanDataProductUploadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PlanDataProductUploadResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AbortDataProductUploadResponse401Headers the declared response headers of an HTTP 401 response for AbortDataProductUpload
+type AbortDataProductUploadResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type AbortDataProductUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *AbortDataProductUploadResponse401Headers
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AbortDataProductUploadResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AbortDataProductUploadResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AbortDataProductUploadResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AbortDataProductUploadResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AbortDataProductUploadResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r AbortDataProductUploadResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r AbortDataProductUploadResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r AbortDataProductUploadResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AbortDataProductUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AbortDataProductUploadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AbortDataProductUploadResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CompleteDataProductUploadResponse401Headers the declared response headers of an HTTP 401 response for CompleteDataProductUpload
+type CompleteDataProductUploadResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type CompleteDataProductUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DataProductResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *CompleteDataProductUploadResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON200() *DataProductResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r CompleteDataProductUploadResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r CompleteDataProductUploadResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CompleteDataProductUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CompleteDataProductUploadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CompleteDataProductUploadResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// SignDataProductUploadPartsResponse401Headers the declared response headers of an HTTP 401 response for SignDataProductUploadParts
+type SignDataProductUploadPartsResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type SignDataProductUploadPartsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UploadPartsResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *SignDataProductUploadPartsResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON200() *UploadPartsResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r SignDataProductUploadPartsResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r SignDataProductUploadPartsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SignDataProductUploadPartsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SignDataProductUploadPartsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SignDataProductUploadPartsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// VerifyDataProductResponse401Headers the declared response headers of an HTTP 401 response for VerifyDataProduct
+type VerifyDataProductResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type VerifyDataProductResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DataProductResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *VerifyDataProductResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r VerifyDataProductResponse) GetJSON200() *DataProductResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r VerifyDataProductResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r VerifyDataProductResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r VerifyDataProductResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r VerifyDataProductResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r VerifyDataProductResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r VerifyDataProductResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r VerifyDataProductResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r VerifyDataProductResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r VerifyDataProductResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r VerifyDataProductResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r VerifyDataProductResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListDataStoragesResponse401Headers the declared response headers of an HTTP 401 response for ListDataStorages
 type ListDataStoragesResponse401Headers struct {
 	WWWAuthenticate *string
@@ -17666,6 +19308,68 @@ func (r CreateDataStorageResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r CreateDataStorageResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListDataStorageKindsResponse401Headers the declared response headers of an HTTP 401 response for ListDataStorageKinds
+type ListDataStorageKindsResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type ListDataStorageKindsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *[]StorageKindResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *ListDataStorageKindsResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListDataStorageKindsResponse) GetJSON200() *[]StorageKindResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListDataStorageKindsResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r ListDataStorageKindsResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ListDataStorageKindsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListDataStorageKindsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListDataStorageKindsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListDataStorageKindsResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -18080,6 +19784,103 @@ func (r UpdateDataStorageResponse) ContentType() string {
 	return ""
 }
 
+// BrowseDataStorageResponse401Headers the declared response headers of an HTTP 401 response for BrowseDataStorage
+type BrowseDataStorageResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type BrowseDataStorageResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *StorageObjectsResponse
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Conflict
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON502 the response for an HTTP 502 `application/json` response
+	JSON502 *BadGateway
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *BrowseDataStorageResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON200() *StorageObjectsResponse {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON409() *Conflict {
+	return r.JSON409
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON502 returns the response for an HTTP 502 `application/json` response
+func (r BrowseDataStorageResponse) GetJSON502() *BadGateway {
+	return r.JSON502
+}
+
+// GetBody returns the raw response body bytes
+func (r BrowseDataStorageResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r BrowseDataStorageResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r BrowseDataStorageResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r BrowseDataStorageResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetApiV1DataStoragesDataStorageIdSharesResponse401Headers the declared response headers of an HTTP 401 response for GetApiV1DataStoragesDataStorageIdShares
 type GetApiV1DataStoragesDataStorageIdSharesResponse401Headers struct {
 	WWWAuthenticate *string
@@ -18420,6 +20221,82 @@ func (r PutApiV1DataStoragesDataStorageIdSharesSharingIdResponse) StatusCode() i
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r PutApiV1DataStoragesDataStorageIdSharesSharingIdResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// VerifyDataStorageResponse401Headers the declared response headers of an HTTP 401 response for VerifyDataStorage
+type VerifyDataStorageResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+type VerifyDataStorageResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *StorageVerifyResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *VerifyDataStorageResponse401Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r VerifyDataStorageResponse) GetJSON200() *StorageVerifyResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r VerifyDataStorageResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r VerifyDataStorageResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r VerifyDataStorageResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r VerifyDataStorageResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r VerifyDataStorageResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r VerifyDataStorageResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r VerifyDataStorageResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r VerifyDataStorageResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -28136,6 +30013,25 @@ func (c *ClientWithResponses) UploadDataProductContentWithBodyWithResponse(ctx c
 	return ParseUploadDataProductContentResponse(rsp)
 }
 
+// SignDataProductDownloadWithResponse Sign a download of a data product
+//
+// Returns one request that reads the product's content straight from its storage,
+// valid for 15 minutes. Requires a `READ` standing on the product only, as `/content`.
+// A bearer capability: never log it. It downloads as an attachment; on an anonymous
+// bucket it is the object's plain, unsigned URL. `404` when nothing is stored at the
+// product's path. `409` when the storage cannot sign; use `/content`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/download-url (the `SignDataProductDownload` operationId).
+func (c *ClientWithResponses) SignDataProductDownloadWithResponse(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*SignDataProductDownloadResponse, error) {
+	rsp, err := c.SignDataProductDownload(ctx, dataProductId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSignDataProductDownloadResponse(rsp)
+}
+
 // GetApiV1DataProductsDataProductIdSharesWithResponse List who has access to this data product
 //
 // Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -28220,6 +30116,136 @@ func (c *ClientWithResponses) PutApiV1DataProductsDataProductIdSharesSharingIdWi
 	return ParsePutApiV1DataProductsDataProductIdSharesSharingIdResponse(rsp)
 }
 
+// PlanDataProductUploadWithBodyWithResponse Plan an upload of a data product
+//
+// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+// on the product, and `WRITE` on its storage for the caller or the product's owner.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+func (c *ClientWithResponses) PlanDataProductUploadWithBodyWithResponse(ctx context.Context, dataProductId DataProductId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanDataProductUploadResponse, error) {
+	rsp, err := c.PlanDataProductUploadWithBody(ctx, dataProductId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanDataProductUploadResponse(rsp)
+}
+
+// PlanDataProductUploadWithResponse Plan an upload of a data product
+//
+// Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+// `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+// on the product, and `WRITE` on its storage for the caller or the product's owner.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url (the `PlanDataProductUpload` operationId).
+func (c *ClientWithResponses) PlanDataProductUploadWithResponse(ctx context.Context, dataProductId DataProductId, body PlanDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanDataProductUploadResponse, error) {
+	rsp, err := c.PlanDataProductUpload(ctx, dataProductId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlanDataProductUploadResponse(rsp)
+}
+
+// AbortDataProductUploadWithResponse Abort a multipart upload
+//
+// Discards the upload and its parts. Requires a `WRITE` standing on the product.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/data-products/{dataProductId}/upload-url/{uploadId} (the `AbortDataProductUpload` operationId).
+func (c *ClientWithResponses) AbortDataProductUploadWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, reqEditors ...RequestEditorFn) (*AbortDataProductUploadResponse, error) {
+	rsp, err := c.AbortDataProductUpload(ctx, dataProductId, uploadId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAbortDataProductUploadResponse(rsp)
+}
+
+// CompleteDataProductUploadWithBodyWithResponse Complete a multipart upload
+//
+// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+func (c *ClientWithResponses) CompleteDataProductUploadWithBodyWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CompleteDataProductUploadResponse, error) {
+	rsp, err := c.CompleteDataProductUploadWithBody(ctx, dataProductId, uploadId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCompleteDataProductUploadResponse(rsp)
+}
+
+// CompleteDataProductUploadWithResponse Complete a multipart upload
+//
+// Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+// and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete (the `CompleteDataProductUpload` operationId).
+func (c *ClientWithResponses) CompleteDataProductUploadWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, body CompleteDataProductUploadJSONRequestBody, reqEditors ...RequestEditorFn) (*CompleteDataProductUploadResponse, error) {
+	rsp, err := c.CompleteDataProductUpload(ctx, dataProductId, uploadId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCompleteDataProductUploadResponse(rsp)
+}
+
+// SignDataProductUploadPartsWithBodyWithResponse Sign parts of a multipart upload
+//
+// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+// `WRITE` standing on the product.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+func (c *ClientWithResponses) SignDataProductUploadPartsWithBodyWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SignDataProductUploadPartsResponse, error) {
+	rsp, err := c.SignDataProductUploadPartsWithBody(ctx, dataProductId, uploadId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSignDataProductUploadPartsResponse(rsp)
+}
+
+// SignDataProductUploadPartsWithResponse Sign parts of a multipart upload
+//
+// Signs one request per part, each bound to the part's size and CRC32C. Requires a
+// `WRITE` standing on the product.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts (the `SignDataProductUploadParts` operationId).
+func (c *ClientWithResponses) SignDataProductUploadPartsWithResponse(ctx context.Context, dataProductId DataProductId, uploadId string, body SignDataProductUploadPartsJSONRequestBody, reqEditors ...RequestEditorFn) (*SignDataProductUploadPartsResponse, error) {
+	rsp, err := c.SignDataProductUploadParts(ctx, dataProductId, uploadId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSignDataProductUploadPartsResponse(rsp)
+}
+
+// VerifyDataProductWithResponse Verify a data product
+//
+// Stats the product's path and records `sizeBytes`, `versionId`, `verifiedAt` and a
+// `checksum` when the storage proves one (otherwise clears it). Moves the product to
+// `PROVISIONED`. Requires `WRITE`; file products only; `404` when nothing is stored.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-products/{dataProductId}/verify (the `VerifyDataProduct` operationId).
+func (c *ClientWithResponses) VerifyDataProductWithResponse(ctx context.Context, dataProductId DataProductId, reqEditors ...RequestEditorFn) (*VerifyDataProductResponse, error) {
+	rsp, err := c.VerifyDataProduct(ctx, dataProductId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseVerifyDataProductResponse(rsp)
+}
+
 // ListDataStoragesWithResponse List all data storages
 //
 // Requires the `storage:list` permission.
@@ -28273,6 +30299,22 @@ func (c *ClientWithResponses) CreateDataStorageWithResponse(ctx context.Context,
 		return nil, err
 	}
 	return ParseCreateDataStorageResponse(rsp)
+}
+
+// ListDataStorageKindsWithResponse List supported storage kinds
+//
+// The kinds this server has a driver for, each with the JSON Schema of its
+// `config` and the credential kinds it accepts. Any authenticated caller.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/data-storages/kinds (the `ListDataStorageKinds` operationId).
+func (c *ClientWithResponses) ListDataStorageKindsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListDataStorageKindsResponse, error) {
+	rsp, err := c.ListDataStorageKinds(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListDataStorageKindsResponse(rsp)
 }
 
 // ListMyDataStoragesWithResponse List the caller's data storages
@@ -28369,6 +30411,24 @@ func (c *ClientWithResponses) UpdateDataStorageWithResponse(ctx context.Context,
 	return ParseUpdateDataStorageResponse(rsp)
 }
 
+// BrowseDataStorageWithResponse Browse a data storage
+//
+// Lists one level under `prefix`, relative to the storage's root or prefix.
+// Requires a `READ` standing. On SCP each call lists one directory, sorted on the
+// host and following symbolic links; a page beyond its first 100000 entries is
+// `409`. A missing root path is `404`; a missing directory below it lists as empty.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/data-storages/{dataStorageId}/objects (the `BrowseDataStorage` operationId).
+func (c *ClientWithResponses) BrowseDataStorageWithResponse(ctx context.Context, dataStorageId DataStorageId, params *BrowseDataStorageParams, reqEditors ...RequestEditorFn) (*BrowseDataStorageResponse, error) {
+	rsp, err := c.BrowseDataStorage(ctx, dataStorageId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseBrowseDataStorageResponse(rsp)
+}
+
 // GetApiV1DataStoragesDataStorageIdSharesWithResponse List who has access to this data storage
 //
 // Both principal kinds together. Restricted to the owner and platform admins: the list names who holds the record, which is more than a grantee needs to know.
@@ -28451,6 +30511,24 @@ func (c *ClientWithResponses) PutApiV1DataStoragesDataStorageIdSharesSharingIdWi
 		return nil, err
 	}
 	return ParsePutApiV1DataStoragesDataStorageIdSharesSharingIdResponse(rsp)
+}
+
+// VerifyDataStorageWithResponse Verify a data storage
+//
+// Opens the storage with its registered credential and lists one entry at its
+// root (bucket and prefix, or rootPath). Requires a `WRITE` standing. A storage
+// failure is reported in the body, classified, never as the provider's own
+// message: a missing bucket or rootPath is `NOT_FOUND`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/data-storages/{dataStorageId}/verify (the `VerifyDataStorage` operationId).
+func (c *ClientWithResponses) VerifyDataStorageWithResponse(ctx context.Context, dataStorageId DataStorageId, reqEditors ...RequestEditorFn) (*VerifyDataStorageResponse, error) {
+	rsp, err := c.VerifyDataStorage(ctx, dataStorageId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseVerifyDataStorageResponse(rsp)
 }
 
 // ListGroupsWithResponse List all groups
@@ -32371,6 +34449,94 @@ func ParseUploadDataProductContentResponse(rsp *http.Response) (*UploadDataProdu
 	return response, nil
 }
 
+// ParseSignDataProductDownloadResponse parses an HTTP response from a SignDataProductDownloadWithResponse call
+func ParseSignDataProductDownloadResponse(rsp *http.Response) (*SignDataProductDownloadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SignDataProductDownloadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SignedRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers SignDataProductDownloadResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseGetApiV1DataProductsDataProductIdSharesResponse parses an HTTP response from a GetApiV1DataProductsDataProductIdSharesWithResponse call
 func ParseGetApiV1DataProductsDataProductIdSharesResponse(rsp *http.Response) (*GetApiV1DataProductsDataProductIdSharesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -32684,6 +34850,442 @@ func ParsePutApiV1DataProductsDataProductIdSharesSharingIdResponse(rsp *http.Res
 	return response, nil
 }
 
+// ParsePlanDataProductUploadResponse parses an HTTP response from a PlanDataProductUploadWithResponse call
+func ParsePlanDataProductUploadResponse(rsp *http.Response) (*PlanDataProductUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PlanDataProductUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UploadPlanResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers PlanDataProductUploadResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseAbortDataProductUploadResponse parses an HTTP response from a AbortDataProductUploadWithResponse call
+func ParseAbortDataProductUploadResponse(rsp *http.Response) (*AbortDataProductUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AbortDataProductUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers AbortDataProductUploadResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCompleteDataProductUploadResponse parses an HTTP response from a CompleteDataProductUploadWithResponse call
+func ParseCompleteDataProductUploadResponse(rsp *http.Response) (*CompleteDataProductUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CompleteDataProductUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DataProductResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers CompleteDataProductUploadResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseSignDataProductUploadPartsResponse parses an HTTP response from a SignDataProductUploadPartsWithResponse call
+func ParseSignDataProductUploadPartsResponse(rsp *http.Response) (*SignDataProductUploadPartsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SignDataProductUploadPartsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UploadPartsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers SignDataProductUploadPartsResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseVerifyDataProductResponse parses an HTTP response from a VerifyDataProductWithResponse call
+func ParseVerifyDataProductResponse(rsp *http.Response) (*VerifyDataProductResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &VerifyDataProductResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DataProductResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers VerifyDataProductResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseListDataStoragesResponse parses an HTTP response from a ListDataStoragesWithResponse call
 func ParseListDataStoragesResponse(rsp *http.Response) (*ListDataStoragesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -32819,6 +35421,59 @@ func ParseCreateDataStorageResponse(rsp *http.Response) (*CreateDataStorageRespo
 	switch {
 	case rsp.StatusCode == 401:
 		var headers CreateDataStorageResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListDataStorageKindsResponse parses an HTTP response from a ListDataStorageKindsWithResponse call
+func ParseListDataStorageKindsResponse(rsp *http.Response) (*ListDataStorageKindsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListDataStorageKindsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []StorageKindResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers ListDataStorageKindsResponse401Headers
 		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -33198,6 +35853,94 @@ func ParseUpdateDataStorageResponse(rsp *http.Response) (*UpdateDataStorageRespo
 	return response, nil
 }
 
+// ParseBrowseDataStorageResponse parses an HTTP response from a BrowseDataStorageWithResponse call
+func ParseBrowseDataStorageResponse(rsp *http.Response) (*BrowseDataStorageResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &BrowseDataStorageResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest StorageObjectsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers BrowseDataStorageResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseGetApiV1DataStoragesDataStorageIdSharesResponse parses an HTTP response from a GetApiV1DataStoragesDataStorageIdSharesWithResponse call
 func ParseGetApiV1DataStoragesDataStorageIdSharesResponse(rsp *http.Response) (*GetApiV1DataStoragesDataStorageIdSharesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -33498,6 +36241,73 @@ func ParsePutApiV1DataStoragesDataStorageIdSharesSharingIdResponse(rsp *http.Res
 	switch {
 	case rsp.StatusCode == 401:
 		var headers PutApiV1DataStoragesDataStorageIdSharesSharingIdResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseVerifyDataStorageResponse parses an HTTP response from a VerifyDataStorageWithResponse call
+func ParseVerifyDataStorageResponse(rsp *http.Response) (*VerifyDataStorageResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &VerifyDataStorageResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest StorageVerifyResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers VerifyDataStorageResponse401Headers
 		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {

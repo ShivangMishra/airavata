@@ -79,6 +79,74 @@ func TestS3StorageEndToEnd(t *testing.T) {
 		t.Errorf("download: %d %q", rec.Code, got)
 	}
 
+	verified := h.mustDo(http.MethodPost, "/api/v1/data-storages/"+storageID+"/verify", tokenAlice, nil, http.StatusOK)
+	if verified["ok"] != true || verified["signedReads"] != true || verified["uploadPlans"] != true {
+		t.Errorf("storage verify = %v", verified)
+	}
+	listing := h.mustDo(http.MethodGet, "/api/v1/data-storages/"+storageID+"/objects?prefix=runs/", tokenAlice, nil, http.StatusOK)
+	if objs, _ := listing["objects"].([]any); len(objs) != 1 || objs[0].(map[string]any)["path"] != "runs/x.csv" {
+		t.Errorf("listing = %v", listing)
+	}
+
+	// A READ grantee downloads straight from the bucket without seeing the credential.
+	h.shareWithUser("data-products", productID, "bob", "READ", tokenAlice)
+	get := h.mustDo(http.MethodPost, "/api/v1/data-products/"+productID+"/download-url", tokenBob, nil, http.StatusOK)
+	resp, err := http.Get(get["url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(got) != "a,b\n1,2\n" {
+		t.Errorf("signed download: %d %q", resp.StatusCode, got)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment") || !strings.Contains(cd, "x.csv") {
+		t.Errorf("signed download Content-Disposition = %q; want an attachment named x.csv", cd)
+	}
+
+	// A product whose object is missing gets 404, not a URL that fails in the browser.
+	missing := h.mustDo(http.MethodPost, "/api/v1/data-products", tokenAlice, map[string]any{
+		"dataName": "gone", "isFile": true, "path": "runs/missing.csv", "dataStorageId": storageID,
+	}, http.StatusCreated)["dataId"].(string)
+	h.mustDo(http.MethodPost, "/api/v1/data-products/"+missing+"/download-url", tokenAlice, nil, http.StatusNotFound)
+
+	// An upload the storage cannot take is refused with Airavata's own reason.
+	if rec := h.do(http.MethodPost, "/api/v1/data-products/"+productID+"/upload-url", tokenAlice,
+		map[string]any{"size": int64(6) << 40}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "exceeds the storage's maximum") {
+		t.Errorf("upload plan past S3's largest object: %d %s; want 400 saying why", rec.Code, rec.Body.String())
+	}
+
+	// The same READ grantee may not plan, sign, complete or abort an upload.
+	base := "/api/v1/data-products/" + productID
+	h.mustDo(http.MethodPost, base+"/upload-url", tokenBob, map[string]any{"size": 3}, http.StatusForbidden)
+	parts := map[string]any{"parts": []map[string]any{{"number": 1, "size": 3, "crc32c": "AAAAAA=="}}}
+	h.mustDo(http.MethodPost, base+"/upload-url/u1/parts", tokenBob, parts, http.StatusForbidden)
+	h.mustDo(http.MethodPost, base+"/upload-url/u1/complete", tokenBob,
+		map[string]any{"parts": []map[string]any{{"number": 1, "etag": "e"}}}, http.StatusForbidden)
+	h.mustDo(http.MethodDelete, base+"/upload-url/u1", tokenBob, nil, http.StatusForbidden)
+
+	content := "x,y\n3,4\n"
+	plan := h.mustDo(http.MethodPost, "/api/v1/data-products/"+productID+"/upload-url", tokenAlice,
+		map[string]any{"size": len(content)}, http.StatusOK)
+	put := plan["put"].(map[string]any)
+	req, _ := http.NewRequest(put["method"].(string), put["url"].(string), strings.NewReader(content))
+	for name, v := range put["headers"].(map[string]any) {
+		if !strings.EqualFold(name, "Content-Length") {
+			req.Header.Set(name, v.(string))
+		}
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if plan["kind"] != "SINGLE_PUT" || resp.StatusCode != http.StatusOK {
+		t.Fatalf("signed upload: plan %v, status %d", plan, resp.StatusCode)
+	}
+	product := h.mustDo(http.MethodPost, plan["verifyUrl"].(string), tokenAlice, nil, http.StatusOK)
+	if product["sizeBytes"] != float64(len(content)) {
+		t.Errorf("verified product = %v", product)
+	}
 }
 
 // liveCA is the PEM in AIRAVATA_TEST_S3_CA_FILE, for a server over TLS with a private CA,

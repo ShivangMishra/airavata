@@ -31,6 +31,7 @@ import (
 
 	"github.com/apache/airavata/internal/httpx"
 
+	dto "github.com/apache/airavata/api/data/dto"
 	"github.com/apache/airavata/api/data/service"
 )
 
@@ -48,6 +49,64 @@ func (h *DataTransferController) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base, h.download)
 	mux.HandleFunc("PUT "+base, h.upload)
 
+	const product = "/api/v1/data-products/{dataProductId}"
+	mux.HandleFunc("POST "+product+"/download-url", h.downloadURL)
+	mux.HandleFunc("POST "+product+"/upload-url", h.uploadURL)
+	mux.HandleFunc("POST "+product+"/upload-url/{uploadId}/parts", h.uploadParts)
+	mux.HandleFunc("POST "+product+"/upload-url/{uploadId}/complete", h.completeUpload)
+	mux.HandleFunc("DELETE "+product+"/upload-url/{uploadId}", h.abortUpload)
+	mux.HandleFunc("POST "+product+"/verify", h.verify)
+}
+
+// noStore keeps signed requests, which are bearer capabilities, out of caches.
+func noStore(w http.ResponseWriter) { w.Header().Set("Cache-Control", "no-store") }
+
+func (h *DataTransferController) downloadURL(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	out, err := h.svc.DownloadURL(r.Context(), r.PathValue("dataProductId"))
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataTransferController) uploadURL(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	var req dto.UploadURLRequest
+	if err := httpx.Bind(r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.UploadURL(r.Context(), r.PathValue("dataProductId"), &req)
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataTransferController) uploadParts(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	var req dto.UploadPartsRequest
+	if err := httpx.Bind(r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.SignUploadParts(r.Context(), r.PathValue("dataProductId"), r.PathValue("uploadId"), &req)
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataTransferController) completeUpload(w http.ResponseWriter, r *http.Request) {
+	var req dto.CompleteUploadRequest
+	if err := httpx.Bind(r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.CompleteUpload(r.Context(), r.PathValue("dataProductId"), r.PathValue("uploadId"), &req)
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataTransferController) abortUpload(w http.ResponseWriter, r *http.Request) {
+	err := h.svc.AbortUpload(r.Context(), r.PathValue("dataProductId"), r.PathValue("uploadId"))
+	respond[any](w, r, http.StatusNoContent, nil, err)
+}
+
+func (h *DataTransferController) verify(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.Verify(r.Context(), r.PathValue("dataProductId"))
+	respond(w, r, http.StatusOK, out, err)
 }
 
 func (h *DataTransferController) download(w http.ResponseWriter, r *http.Request) {

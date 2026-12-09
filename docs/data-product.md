@@ -36,7 +36,7 @@ A product names no credential of its own. The host, the account and the key all 
 
 An SCP storage created through `/api/v1/data-storages` can also set `rootPath` in its config. Every product path is then relative to that directory, and a path that leaves it with `..` is refused. That confinement is lexical only. Airavata follows symbolic links, as `scp` does, when it reads a file and when it lists, browses or stages a directory, so a link under `rootPath` reaches whatever it points to that the login user can read. Link loops are skipped and dangling links are not listed. `rootPath` is not a security boundary; the login user's permissions on the host are (see [SECURITY.md](https://github.com/apache/airavata/blob/master/SECURITY.md#data-product-sharing-and-credential-isolation)).
 
-Airavata runs its file operations on an SCP host as shell commands, run through `sh` whatever the account's login shell is (csh and tcsh work too), so the host needs `sh` and the usual tools: `scp`, `stat`, `tail`, `mv` and `sha256sum` or `shasum` for files, and **GNU findutils** (`find -printf`), `sort -z` and `awk` to stage directories. Every Linux distribution has them. On a host whose `find` lacks `-printf` (BSD, macOS, busybox), files can still be uploaded, downloaded and staged, but listing a directory there is unsupported, so a directory cannot be staged from that host. The same applies to a cluster's head node, which holds runs' work directories.
+Airavata runs its file operations on an SCP host as shell commands, run through `sh` whatever the account's login shell is (csh and tcsh work too), so the host needs `sh` and the usual tools: `scp`, `stat`, `tail`, `mv` and `sha256sum` or `shasum` for files, and **GNU findutils** (`find -printf`), `sort -z` and `awk` to browse the storage and stage directories. Every Linux distribution has them. On a host whose `find` lacks `-printf` (BSD, macOS, busybox), files can still be uploaded, downloaded and staged, but listing a directory there is unsupported: browsing answers `409`, verify reports `UNSUPPORTED`, and a directory cannot be staged from that host. The same applies to a cluster's head node, which holds runs' work directories.
 
 ```bash
 STORAGE_ID=$(curl -s -X POST localhost:9095/api/v1/scp-data-storages \
@@ -104,9 +104,11 @@ With `sse` mode `aws:kms` or `aws:kms:dsse` and a customer managed key, the cred
   "Resource": "arn:aws:kms:us-east-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
 ```
 
+Signed download and upload URLs ([api.md](api.md#signed-urls-and-direct-uploads)) act with these same permissions, so they need nothing more; a client that uploads directly in parts also needs the bucket's CORS rules to allow `PUT` and expose `ETag` if it runs in a browser. An anonymous storage hands out its plain object URLs for downloads and relays uploads. Use `POST /api/v1/data-storages/{id}/verify` after registering to check the credential, and `GET …/objects` to pick a product's path.
+
 Drop `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` for a read-only storage. Only the storage's owner can change its bucket, endpoint, prefix or credential; a `WRITE` grantee can rename it only.
 
-**Incomplete uploads.** Large objects go up in parts. Airavata aborts an upload whose transfer fails, but one interrupted by a stopped server stays in the bucket, and its parts are stored and billed until something aborts it. Give the bucket a lifecycle rule that does (the bucket's owner sets it; the storage's credential needs no extra permission):
+**Incomplete uploads.** Large objects go up in parts. Airavata aborts an upload whose transfer fails, but one interrupted by a stopped server, or an [upload plan](api.md#signed-urls-and-direct-uploads) a client never completes or aborts, stays in the bucket, and its parts are stored and billed until something aborts it. Give the bucket a lifecycle rule that does (the bucket's owner sets it; the storage's credential needs no extra permission):
 
 ```bash
 aws s3api put-bucket-lifecycle-configuration --bucket lab-data --lifecycle-configuration '{

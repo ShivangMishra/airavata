@@ -22,6 +22,7 @@ package controller
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/apache/airavata/internal/httpx"
 
@@ -49,6 +50,9 @@ func (h *DataStorageController) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/data-storages/{dataStorageId}", h.get)
 	mux.HandleFunc("PUT /api/v1/data-storages/{dataStorageId}", h.update)
 	mux.HandleFunc("DELETE /api/v1/data-storages/{dataStorageId}", h.delete)
+	mux.HandleFunc("GET /api/v1/data-storages/kinds", h.kinds)
+	mux.HandleFunc("POST /api/v1/data-storages/{dataStorageId}/verify", h.verify)
+	mux.HandleFunc("GET /api/v1/data-storages/{dataStorageId}/objects", h.objects)
 
 	mux.HandleFunc("GET /api/v1/scp-data-storages", Deprecated(h.listSCP))
 	mux.HandleFunc("GET /api/v1/scp-data-storages/me", Deprecated(h.listMineSCP))
@@ -122,6 +126,31 @@ func (h *DataStorageController) update(w http.ResponseWriter, r *http.Request) {
 func (h *DataStorageController) delete(w http.ResponseWriter, r *http.Request) {
 	err := h.svc.Delete(r.Context(), r.PathValue("dataStorageId"))
 	respond[any](w, r, http.StatusNoContent, nil, err)
+}
+
+func (h *DataStorageController) kinds(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.Kinds(r.Context())
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) verify(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.Verify(r.Context(), r.PathValue("dataStorageId"))
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) objects(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	size := 0
+	if v := q.Get("pageSize"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			httpx.WriteError(w, r, httpx.BadRequest("pageSize must be a positive integer"))
+			return
+		}
+		size = n
+	}
+	out, err := h.svc.Browse(r.Context(), r.PathValue("dataStorageId"), q.Get("prefix"), q.Get("pageToken"), size)
+	respond(w, r, http.StatusOK, out, err)
 }
 
 func (h *DataStorageController) listSCP(w http.ResponseWriter, r *http.Request) {

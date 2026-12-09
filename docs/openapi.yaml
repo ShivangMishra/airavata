@@ -1898,6 +1898,78 @@ paths:
         "502": { $ref: "#/components/responses/BadGateway" }
         "500": { $ref: "#/components/responses/InternalError" }
 
+  /api/v1/data-storages/kinds:
+    get:
+      tags: [Data Storages]
+      summary: List supported storage kinds
+      description: |
+        The kinds this server has a driver for, each with the JSON Schema of its
+        `config` and the credential kinds it accepts. Any authenticated caller.
+      operationId: listDataStorageKinds
+      responses:
+        "200":
+          description: The supported kinds.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/StorageKindResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-storages/{dataStorageId}/verify:
+    parameters:
+      - $ref: "#/components/parameters/DataStorageId"
+    post:
+      tags: [Data Storages]
+      summary: Verify a data storage
+      description: |
+        Opens the storage with its registered credential and lists one entry at its
+        root (bucket and prefix, or rootPath). Requires a `WRITE` standing. A storage
+        failure is reported in the body, classified, never as the provider's own
+        message: a missing bucket or rootPath is `NOT_FOUND`.
+      operationId: verifyDataStorage
+      responses:
+        "200":
+          description: What the check found.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageVerifyResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-storages/{dataStorageId}/objects:
+    parameters:
+      - $ref: "#/components/parameters/DataStorageId"
+    get:
+      tags: [Data Storages]
+      summary: Browse a data storage
+      description: |
+        Lists one level under `prefix`, relative to the storage's root or prefix.
+        Requires a `READ` standing. On SCP each call lists one directory, sorted on the
+        host and following symbolic links; a page beyond its first 100000 entries is
+        `409`. A missing root path is `404`; a missing directory below it lists as empty.
+      operationId: browseDataStorage
+      parameters:
+        - { name: prefix, in: query, schema: { type: string } }
+        - { name: pageToken, in: query, schema: { type: string } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 1000 } }
+      responses:
+        "200":
+          description: One page of the listing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageObjectsResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
   # ----------------------------------------------------- SCP data storages (deprecated)
   # A façade over /data-storages restricted to kind SCP. Responses carry
   # `Deprecation` (RFC 9745) and `Link: rel="successor-version"`; a storage of
@@ -2180,6 +2252,168 @@ paths:
       operationId: deleteDataProduct
       responses:
         "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-products/{dataProductId}/download-url:
+    parameters:
+      - $ref: "#/components/parameters/DataProductId"
+    post:
+      tags: [Data Products]
+      summary: Sign a download of a data product
+      description: |
+        Returns one request that reads the product's content straight from its storage,
+        valid for 15 minutes. Requires a `READ` standing on the product only, as `/content`.
+        A bearer capability: never log it. It downloads as an attachment; on an anonymous
+        bucket it is the object's plain, unsigned URL. `404` when nothing is stored at the
+        product's path. `409` when the storage cannot sign; use `/content`.
+      operationId: signDataProductDownload
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignedRequest" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-products/{dataProductId}/upload-url:
+    parameters:
+      - $ref: "#/components/parameters/DataProductId"
+    post:
+      tags: [Data Products]
+      summary: Plan an upload of a data product
+      description: |
+        Returns how to upload content of the given size: `SINGLE_PUT`, `S3_MULTIPART`, or
+        `RELAY` through `/content` when the storage cannot sign. Requires a `WRITE` standing
+        on the product, and `WRITE` on its storage for the caller or the product's owner.
+      operationId: planDataProductUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UploadURLRequest" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UploadPlanResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/parts:
+    parameters:
+      - $ref: "#/components/parameters/DataProductId"
+      - { name: uploadId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Data Products]
+      summary: Sign parts of a multipart upload
+      description: |
+        Signs one request per part, each bound to the part's size and CRC32C. Requires a
+        `WRITE` standing on the product.
+      operationId: signDataProductUploadParts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UploadPartsRequest" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UploadPartsResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-products/{dataProductId}/upload-url/{uploadId}/complete:
+    parameters:
+      - $ref: "#/components/parameters/DataProductId"
+      - { name: uploadId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Data Products]
+      summary: Complete a multipart upload
+      description: |
+        Assembles the parts, checks the whole-object CRC32C where the storage supports it,
+        and records the result on the product, now `PROVISIONED`. Requires `WRITE`.
+      operationId: completeDataProductUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CompleteUploadRequest" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataProductResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-products/{dataProductId}/upload-url/{uploadId}:
+    parameters:
+      - $ref: "#/components/parameters/DataProductId"
+      - { name: uploadId, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Data Products]
+      summary: Abort a multipart upload
+      description: |
+        Discards the upload and its parts. Requires a `WRITE` standing on the product.
+      operationId: abortDataProductUpload
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-products/{dataProductId}/verify:
+    parameters:
+      - $ref: "#/components/parameters/DataProductId"
+    post:
+      tags: [Data Products]
+      summary: Verify a data product
+      description: |
+        Stats the product's path and records `sizeBytes`, `versionId`, `verifiedAt` and a
+        `checksum` when the storage proves one (otherwise clears it). Moves the product to
+        `PROVISIONED`. Requires `WRITE`; file products only; `404` when nothing is stored.
+      operationId: verifyDataProduct
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataProductResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -4456,6 +4690,117 @@ components:
         anonymous: { type: boolean, default: false }
       required: [dataName, kind, config]
 
+    SignedRequest:
+      type: object
+      description: A bearer capability for one request to the storage. Never log it.
+      required: [url, method, expiresAt]
+      properties:
+        url: { type: string }
+        method: { type: string }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+          description: Every header to send with the request.
+        expiresAt: { type: integer, format: int64, description: Unix milliseconds }
+    UploadURLRequest:
+      type: object
+      required: [size]
+      properties:
+        size: { type: integer, format: int64, minimum: 0 }
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+    UploadPlanResponse:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [SINGLE_PUT, S3_MULTIPART, RELAY] }
+        put: { $ref: "#/components/schemas/SignedRequest" }
+        uploadId: { type: string }
+        partSize: { type: integer, format: int64 }
+        partCount: { type: integer }
+        partsUrl: { type: string }
+        completeUrl: { type: string }
+        verifyUrl: { type: string }
+        contentUrl: { type: string }
+    UploadPartsRequest:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          items:
+            type: object
+            required: [number, size, crc32c]
+            properties:
+              number: { type: integer, minimum: 1, maximum: 10000 }
+              size: { type: integer, format: int64, minimum: 1 }
+              crc32c: { type: string, description: Base64 of the big-endian CRC32C }
+    UploadPartsResponse:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/SignedRequest"
+              - type: object
+                required: [number]
+                properties:
+                  number: { type: integer }
+    CompleteUploadRequest:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          items:
+            type: object
+            required: [number, etag]
+            properties:
+              number: { type: integer }
+              etag: { type: string }
+              crc32c: { type: string }
+        crc32c: { type: string, description: The whole object's CRC32C }
+    StorageKindResponse:
+      type: object
+      required: [kind, credentialKinds, usesSshCredential, configSchema]
+      properties:
+        kind: { type: string }
+        credentialKinds: { type: array, items: { type: string } }
+        usesSshCredential: { type: boolean }
+        configSchema: { type: object, description: JSON Schema of the kind's config }
+    StorageVerifyResponse:
+      type: object
+      required: [ok, signedReads, uploadPlans]
+      properties:
+        ok: { type: boolean }
+        error:
+          type: object
+          required: [class, message]
+          properties:
+            class: { type: string, enum: [NOT_FOUND, PERMISSION, AUTH, UNSUPPORTED, INVALID, TRANSIENT, UNKNOWN] }
+            message: { type: string }
+        signedReads: { type: boolean }
+        uploadPlans: { type: boolean }
+    StorageObjectsResponse:
+      type: object
+      required: [objects, prefixes]
+      properties:
+        objects:
+          type: array
+          items:
+            type: object
+            required: [path, size]
+            properties:
+              path: { type: string }
+              size: { type: integer, format: int64 }
+              modified: { type: integer, format: int64 }
+        prefixes: { type: array, items: { type: string } }
+        nextPageToken: { type: string }
     DataStorageResponse:
       type: object
       properties:

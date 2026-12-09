@@ -22,10 +22,13 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	datamodel "github.com/apache/airavata/api/data/model"
 	"github.com/apache/airavata/internal/app"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,6 +45,165 @@ func (h *harness) seedObjectProduct(storageID, path, token string) string {
 		"dataName": path, "isFile": true, "path": path, "dataStorageId": storageID,
 	}, http.StatusCreated)
 	return out["dataId"].(string)
+}
+
+func TestStorageKindsDescribeEachSupportedKind(t *testing.T) {
+	h := newHarness(t)
+	h.withObjectStore()
+	h.mustDo(http.MethodGet, "/api/v1/data-storages/kinds", "", nil, http.StatusUnauthorized)
+
+	rec := h.do(http.MethodGet, "/api/v1/data-storages/kinds", tokenBob, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("kinds: status = %d\n%s", rec.Code, rec.Body.String())
+	}
+	var kinds []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &kinds); err != nil {
+		t.Fatal(err)
+	}
+	byKind := map[string]map[string]any{}
+	for _, k := range kinds {
+		byKind[k["kind"].(string)] = k
+	}
+	if s3 := byKind["S3"]; s3 == nil || s3["usesSshCredential"] != false || s3["configSchema"] == nil {
+		t.Errorf("S3 kind = %v", s3)
+	}
+	if scp := byKind["SCP"]; scp == nil || scp["usesSshCredential"] != true {
+		t.Errorf("SCP kind = %v", scp)
+	}
+}
+
+func TestStorageVerifyNeedsWriteAndClassifiesFailures(t *testing.T) {
+	h := newHarness(t)
+	mem := h.withObjectStore()
+	_, storageID := h.seedObjectStorage("bucket", tokenAlice)
+	path := "/api/v1/data-storages/" + storageID + "/verify"
+
+	h.mustDo(http.MethodPost, path, "", nil, http.StatusUnauthorized)
+	h.mustDo(http.MethodPost, path, tokenBob, nil, http.StatusForbidden)
+	h.shareWithUser("data-storages", storageID, "bob", "READ", tokenAlice)
+	h.mustDo(http.MethodPost, path, tokenBob, nil, http.StatusForbidden)
+
+	out := h.mustDo(http.MethodPost, path, tokenAlice, nil, http.StatusOK)
+	if out["ok"] != true || out["signedReads"] != false || out["uploadPlans"] != false {
+		t.Errorf("verify = %v", out)
+	}
+	_, writable := h.seedObjectStorage("writable", tokenAlice)
+	h.shareWithUser("data-storages", writable, "bob", "WRITE", tokenAlice)
+	h.mustDo(http.MethodPost, "/api/v1/data-storages/"+writable+"/verify", tokenBob, nil, http.StatusOK)
+
+	mem.FailOpen = errors.New("unreachable")
+	out = h.mustDo(http.MethodPost, path, tokenAlice, nil, http.StatusOK)
+	if e, _ := out["error"].(map[string]any); out["ok"] != false || e["class"] != "TRANSIENT" {
+		t.Errorf("verify of an unreachable storage = %v", out)
+	}
+}
+
+func TestStorageBrowseListsOneLevelInPages(t *testing.T) {
+	h := newHarness(t)
+	mem := h.withObjectStore()
+	_, storageID := h.seedObjectStorage("bucket", tokenAlice)
+	for _, k := range []string{"a.txt", "dir/b.txt", "dir/sub/c.txt", "z.txt"} {
+		mem.Bucket("bucket").Put(k, []byte(k))
+	}
+	path := "/api/v1/data-storages/" + storageID + "/objects"
+
+	h.mustDo(http.MethodGet, path, "", nil, http.StatusUnauthorized)
+	h.mustDo(http.MethodGet, path, tokenBob, nil, http.StatusForbidden)
+	h.shareWithUser("data-storages", storageID, "bob", "READ", tokenAlice)
+
+	out := h.mustDo(http.MethodGet, path, tokenBob, nil, http.StatusOK)
+	if got := listed(out); got != "a.txt dir/ z.txt" {
+		t.Errorf("root listing = %q", got)
+	}
+	out = h.mustDo(http.MethodGet, path+"?prefix=dir/", tokenBob, nil, http.StatusOK)
+	if got := listed(out); got != "dir/b.txt dir/sub/" {
+		t.Errorf("dir/ listing = %q", got)
+	}
+
+	var seen []string
+	token := ""
+	for range 5 {
+		out = h.mustDo(http.MethodGet, path+"?pageSize=1&pageToken="+token, tokenBob, nil, http.StatusOK)
+		seen = append(seen, listed(out))
+		token, _ = out["nextPageToken"].(string)
+		if token == "" {
+			break
+		}
+	}
+	if got := join(seen); got != "a.txt dir/ z.txt" {
+		t.Errorf("paged listing = %q", got)
+	}
+	h.mustDo(http.MethodGet, path+"?pageSize=0", tokenBob, nil, http.StatusBadRequest)
+}
+
+func TestSignedURLsFallBackWhenTheStorageCannotSign(t *testing.T) {
+	h := newHarness(t)
+	h.withObjectStore()
+	_, storageID := h.seedObjectStorage("bucket", tokenAlice)
+	id := h.seedObjectProduct(storageID, "data/x.csv", tokenAlice)
+	base := "/api/v1/data-products/" + id
+
+	for _, route := range []string{"/download-url", "/upload-url", "/verify"} {
+		h.mustDo(http.MethodPost, base+route, "", map[string]any{"size": 3}, http.StatusUnauthorized)
+		h.mustDo(http.MethodPost, base+route, tokenBob, map[string]any{"size": 3}, http.StatusForbidden)
+	}
+
+	h.shareWithUser("data-products", id, "bob", "READ", tokenAlice)
+	h.mustDo(http.MethodPost, base+"/download-url", tokenBob, nil, http.StatusConflict)
+	h.mustDo(http.MethodPost, base+"/upload-url", tokenBob, map[string]any{"size": 3}, http.StatusForbidden)
+	h.mustDo(http.MethodPost, base+"/verify", tokenBob, nil, http.StatusForbidden)
+
+	if rec := h.do(http.MethodPost, base+"/upload-url", tokenAlice, map[string]any{"size": 3}); rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("upload-url Cache-Control = %q", rec.Header().Get("Cache-Control"))
+	}
+	h.mustDo(http.MethodPost, base+"/upload-url", tokenAlice, map[string]any{}, http.StatusBadRequest)
+	plan := h.mustDo(http.MethodPost, base+"/upload-url", tokenAlice, map[string]any{"size": 3}, http.StatusOK)
+	if plan["kind"] != "RELAY" || plan["contentUrl"] != base+"/content" {
+		t.Errorf("plan = %v", plan)
+	}
+	parts := map[string]any{"parts": []map[string]any{{"number": 1, "size": 3, "crc32c": "AAAAAA=="}}}
+	h.mustDo(http.MethodPost, base+"/upload-url/u1/parts", tokenAlice, parts, http.StatusConflict)
+	h.mustDo(http.MethodDelete, base+"/upload-url/u1", tokenAlice, nil, http.StatusConflict)
+}
+
+func TestProductVerifyRecordsWhatTheStorageHolds(t *testing.T) {
+	h := newHarness(t)
+	mem := h.withObjectStore()
+	_, storageID := h.seedObjectStorage("bucket", tokenAlice)
+	id := h.seedObjectProduct(storageID, "data/x.csv", tokenAlice)
+	path := "/api/v1/data-products/" + id + "/verify"
+
+	h.mustDo(http.MethodPost, path, tokenAlice, nil, http.StatusNotFound)
+	mem.Bucket("bucket").Put("data/x.csv", []byte("hello"))
+	h.shareWithUser("data-products", id, "bob", "WRITE", tokenAlice)
+	out := h.mustDo(http.MethodPost, path, tokenBob, nil, http.StatusOK)
+	if out["sizeBytes"] != float64(5) || out["provisionStatus"] != "PROVISIONED" || out["verifiedAt"] == nil {
+		t.Errorf("verified product = %v", out)
+	}
+}
+
+func listed(page map[string]any) string {
+	var out []string
+	objs, _ := page["objects"].([]any)
+	prefixes, _ := page["prefixes"].([]any)
+	for _, o := range objs {
+		out = append(out, o.(map[string]any)["path"].(string))
+	}
+	for _, p := range prefixes {
+		out = append(out, p.(string))
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+func join(parts []string) string {
+	var out []string
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // READ on a storage never becomes a write: a grantee may still register a product on it
@@ -61,6 +223,7 @@ func TestReadOnAStorageDoesNotLetAProductWriteToIt(t *testing.T) {
 	if rec := h.upload(bobs, tokenBob, "overwritten"); rec.Code != http.StatusForbidden {
 		t.Errorf("READ grantee uploading through their product: %d, want 403", rec.Code)
 	}
+	h.mustDo(http.MethodPost, "/api/v1/data-products/"+bobs+"/upload-url", tokenBob, map[string]any{"size": 3}, http.StatusForbidden)
 	if got, _ := mem.Bucket("bucket").Get("shared/in.csv"); string(got) != "a,b" {
 		t.Errorf("object after refused writes = %q", got)
 	}
