@@ -115,6 +115,7 @@ func buildSlurmScript(
 	globalJobConfigs *execution.GlobalJobConfigs,
 	issued *link.Issued,
 	linkEnvFile string,
+	staged map[string][]model.DataStagingTask,
 ) (string, error) {
 	batchProcess := process.BatchProcess
 
@@ -132,7 +133,7 @@ func buildSlurmScript(
 		return "", err
 	}
 
-	inputs, err := inputValues(batchProcess, template, workDir)
+	inputs, err := inputValues(batchProcess, template, workDir, staged)
 	if err != nil {
 		return "", err
 	}
@@ -260,7 +261,7 @@ func slurmWallTime(minutes int64) string {
 //   - Scalar inputs are mapped to their literal values, using the default value if no explicit value is provided.
 //
 // Example: ['input name'] -> ['/work/dir/input name'] for file inputs, or the literal value for scalar inputs.
-func inputValues(batchProcess *model.BatchJobProcess, template *appmodel.Template, workDir string) (map[string][]string, error) {
+func inputValues(batchProcess *model.BatchJobProcess, template *appmodel.Template, workDir string, staged map[string][]model.DataStagingTask) (map[string][]string, error) {
 	templateInputMap := map[string]*appmodel.TemplateInput{}
 	if template != nil {
 		for i := range template.Inputs {
@@ -288,20 +289,54 @@ func inputValues(batchProcess *model.BatchJobProcess, template *appmodel.Templat
 			return nil, fmt.Errorf("input %s: %w", name, err)
 		}
 
-		// Append workdir to file inputs that are not already absolute paths.
+		// A data input names products; the job sees where they were staged, which is
+		// what launch recorded on the staging tasks.
 		if isFileInput(*declared.InputType) {
-			for i := range rendered {
-				if strings.HasPrefix(rendered[i], "/") {
-					continue
-				}
-				rendered[i] = path.Join(workDir, rendered[i])
-			}
+			rendered = stagedPaths(rendered, staged[mapping.TemplateInputMappingID], workDir)
 		}
-
-		// Later, support more complex input types such as lists or nested structures.
 		out[name] = rendered
 	}
 	return out, nil
+}
+
+// stagedPaths maps product ids to the work-area paths their staging tasks put them at,
+// in the mapping's order. A value with no staging task is rendered as before: kept when
+// absolute, else under the work directory.
+func stagedPaths(ids []string, tasks []model.DataStagingTask, workDir string) []string {
+	out := make([]string, len(ids))
+	used := make([]bool, len(tasks))
+	for i, id := range ids {
+		out[i] = ""
+		for j := range tasks {
+			t := &tasks[j]
+			if used[j] || t.ComputePath == nil || (t.DataProductID != nil && *t.DataProductID != id) {
+				continue
+			}
+			used[j] = true
+			out[i] = strings.TrimSuffix(*t.ComputePath, "/")
+			break
+		}
+		if out[i] != "" {
+			continue
+		}
+		if strings.HasPrefix(id, "/") {
+			out[i] = id
+		} else {
+			out[i] = path.Join(workDir, id)
+		}
+	}
+	return out
+}
+
+// stagedByMapping groups a process's staging tasks by the input mapping they serve.
+func stagedByMapping(tasks []model.DataStagingTask) map[string][]model.DataStagingTask {
+	out := map[string][]model.DataStagingTask{}
+	for _, t := range tasks {
+		if t.MappingID != nil && t.Direction != nil && *t.Direction == model.StageIn {
+			out[*t.MappingID] = append(out[*t.MappingID], t)
+		}
+	}
+	return out
 }
 
 // OutputPaths maps each declared output name to where the job is expected to leave it.

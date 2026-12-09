@@ -25,89 +25,135 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	iamrepo "github.com/apache/airavata/api/iam/repository"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
-	datactl "github.com/apache/airavata/api/data/controller"
+	credmodel "github.com/apache/airavata/api/credentials/model"
 	datasvc "github.com/apache/airavata/api/data/service"
 	"github.com/apache/airavata/internal/app"
+	"github.com/apache/airavata/internal/orchestration/workarea"
+	"github.com/apache/airavata/internal/storage"
+	"github.com/apache/airavata/internal/storage/memstore"
+	"github.com/apache/airavata/internal/storage/sshfs"
+	"github.com/apache/airavata/internal/storage/transfer"
 )
 
-// fakeTransport stands in for SSH. It records what it was asked to move and serves
-// content from memory, so the rules above it — who may move a product's bytes, and
-// which products can be moved at all — are testable without a host to log into.
-type fakeTransport struct {
-	// content is the remote filesystem, keyed by path.
-	content map[string]string
-
-	// downloads, uploads and dirs record what reached the transport, which is how a
-	// test asserts a refusal happened before any connection was attempted.
-	downloads []string
-	uploads   []string
-	dirs      []string
-
-	endpoints []datasvc.Endpoint
-
-	// err, when set, fails every operation, standing for an unreachable host.
+// fakeHost stands in for SSH. It registers as the SCP driver, validates configs as SCP
+// does, records what it was asked to open, and keeps content in memory, so the rules
+// above it — who may move a product's bytes, and which products can be moved at all —
+// are testable without a host to log into.
+type fakeHost struct {
+	mem    *memstore.Driver
+	opened []sshfs.Config
+	// err, when set, fails every open, standing for an unreachable host.
 	err error
+	// beforeWrite, when set, runs as a write starts, standing for a change made mid-transfer.
+	beforeWrite func()
+	// sizeOnly makes the host prove nothing but an object's size.
+	sizeOnly bool
 }
 
-func newFakeTransport() *fakeTransport {
-	return &fakeTransport{content: map[string]string{}}
+type hookedStore struct {
+	storage.Store
+	before func()
 }
 
-func (f *fakeTransport) Download(_ context.Context, ep datasvc.Endpoint, remotePath, localPath string) error {
-	f.downloads = append(f.downloads, remotePath)
-	f.endpoints = append(f.endpoints, ep)
+func (s hookedStore) NewWriter(ctx context.Context, p string, opts storage.WriteOptions) (storage.Writer, error) {
+	s.before()
+	return s.Store.NewWriter(ctx, p, opts)
+}
+
+func newFakeHost() *fakeHost { return &fakeHost{mem: memstore.NewHost()} }
+
+func (f *fakeHost) Kind() storage.Kind                { return storage.KindSCP }
+func (f *fakeHost) CredentialKinds() []credmodel.Kind { return nil }
+func (f *fakeHost) PathRules() storage.PathRules      { return sshfs.SCP(nil).PathRules() }
+func (f *fakeHost) URI(cfg storage.Config, p string) string {
+	return sshfs.SCP(nil).URI(cfg, p)
+}
+func (f *fakeHost) ConfigSchema() json.RawMessage { return json.RawMessage(`{}`) }
+
+func (f *fakeHost) ParseConfig(raw json.RawMessage) (storage.Config, error) {
+	return sshfs.SCP(nil).ParseConfig(raw)
+}
+
+func (f *fakeHost) Open(ctx context.Context, t storage.Target) (storage.Store, error) {
+	cfg := t.Config.(sshfs.Config)
+	f.opened = append(f.opened, cfg)
 	if f.err != nil {
-		return f.err
+		return nil, storage.Wrap(storage.ErrTransient, "open", "", f.err)
 	}
-	body, ok := f.content[remotePath]
-	if !ok {
-		return errors.New("no such file: " + remotePath)
-	}
-	return os.WriteFile(localPath, []byte(body), 0o600)
-}
-
-func (f *fakeTransport) Upload(_ context.Context, ep datasvc.Endpoint, localPath, remotePath string) error {
-	f.uploads = append(f.uploads, remotePath)
-	f.endpoints = append(f.endpoints, ep)
-	if f.err != nil {
-		return f.err
-	}
-	body, err := os.ReadFile(localPath)
+	st, err := f.mem.Open(ctx, storage.Target{Config: memstore.Config{Bucket: "host"}})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	f.content[remotePath] = string(body)
-	return nil
+	if f.sizeOnly {
+		st = sizeOnlyStore{st}
+	}
+	if f.beforeWrite == nil {
+		return st, nil
+	}
+	return hookedStore{Store: st, before: f.beforeWrite}, nil
 }
 
-func (f *fakeTransport) MakeDirectory(_ context.Context, _ datasvc.Endpoint, remoteDir string) error {
-	f.dirs = append(f.dirs, remoteDir)
-	return f.err
+// sizeOnlyStore reports no checksum for what it writes, and cannot hash.
+type sizeOnlyStore struct{ storage.Store }
+
+func (s sizeOnlyStore) NewWriter(ctx context.Context, p string, o storage.WriteOptions) (storage.Writer, error) {
+	w, err := s.Store.NewWriter(ctx, p, o)
+	return sizeOnlyWriter{w}, err
 }
 
-// touched reports whether the transport was asked to do anything at all.
-func (f *fakeTransport) touched() bool {
-	return len(f.downloads)+len(f.uploads)+len(f.dirs) > 0
+type sizeOnlyWriter struct{ storage.Writer }
+
+func (w sizeOnlyWriter) Commit() (storage.ObjectInfo, error) {
+	info, err := w.Writer.Commit()
+	info.Checksums = nil
+	return info, err
 }
 
-// withFakeTransport replaces the transfer service with one moving bytes through a
-// fake, and rebuilds the routes over it.
-func (h *harness) withFakeTransport() *fakeTransport {
+func (f *fakeHost) put(p, content string) { f.mem.Bucket("host").Put(p, []byte(content)) }
+
+func (f *fakeHost) get(p string) string {
+	b, _ := f.mem.Bucket("host").Get(p)
+	return string(b)
+}
+
+func (f *fakeHost) has(p string) bool {
+	_, ok := f.mem.Bucket("host").Get(p)
+	return ok
+}
+
+// touched reports whether anything was opened at all.
+func (f *fakeHost) touched() bool { return len(f.opened) > 0 }
+
+// withFakeHost replaces the transfer service with one over a fake SCP host, and rebuilds
+// the routes over it.
+func (h *harness) withFakeHost(limits transfer.Limits) *fakeHost {
 	h.t.Helper()
-	fake := newFakeTransport()
+	return h.withFakeHostAndUploadCap(limits, 0)
+}
+
+// withFakeHostAndUploadCap is withFakeHost with an upload cap.
+func (h *harness) withFakeHostAndUploadCap(limits transfer.Limits, maxUpload int64) *fakeHost {
+	h.t.Helper()
+	fake := newFakeHost()
 	repos := app.NewRepositories(h.db)
+	registry := storage.NewRegistry(fake)
+	opener := datasvc.NewStorageOpener(registry, repos.DataStorages, h.svcs.CredentialAccess, workarea.NewSlurm(repos.SlurmClusterConfigs, registry))
 	h.svcs.DataTransfer = datasvc.NewDataTransferService(
-		h.db, repos.DataProducts, repos.Shares, repos.SCPDataStorages, repos.SlurmClusterConfigs, repos.GroupMembers, fake)
+		h.db, repos.DataProducts, repos.DataStorages, repos.Shares, repos.GroupMembers,
+		iamrepo.NewPrincipalLoader(h.db, h.svcs.Permissions), opener, transfer.NewEngine(limits), maxUpload)
 	h.rebuild()
 	return fake
 }
+
+func (h *harness) withFakeTransport() *fakeHost { return h.withFakeHost(transfer.Limits{}) }
 
 // upload issues a raw-body PUT, which is the shape `curl --data-binary` sends.
 func (h *harness) upload(productID, token, body string) *httptest.ResponseRecorder {
@@ -152,6 +198,25 @@ func (h *harness) widenShare(productID, shareID, permission, ownerToken string) 
 		map[string]any{"permission": permission}, http.StatusOK)
 }
 
+// An upload the storage proved only by size records the size and no checksum.
+func TestDataProductUploadProvenBySizeRecordsNoChecksum(t *testing.T) {
+	h := newHarness(t)
+	fake := h.withFakeTransport()
+	fake.sizeOnly = true
+	_, productID := h.seedProduct("reads", tokenAlice)
+	rec := h.upload(productID, tokenAlice, "ACGT")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload: status = %d\nbody: %s", rec.Code, rec.Body.String())
+	}
+	var uploaded map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if uploaded["sizeBytes"] != float64(4) || uploaded["checksum"] != nil {
+		t.Errorf("product after a size-only upload = %v, want its size and no checksum", uploaded)
+	}
+}
+
 // Content goes out and comes back at the path the product names, and arriving moves
 // the product to PROVISIONED — the dataset it was registered for is now where it says.
 func TestDataProductContentRoundTrip(t *testing.T) {
@@ -179,20 +244,20 @@ func TestDataProductContentRoundTrip(t *testing.T) {
 
 	// The bytes went to the path the product names, under the storage's host and
 	// account rather than anything the caller supplied.
-	if got := fake.content["/scratch/reads"]; got != "ACGT" {
+	if got := fake.get("/scratch/reads"); got != "ACGT" {
 		t.Errorf("remote content = %q, want ACGT", got)
 	}
-	if len(fake.endpoints) == 0 || fake.endpoints[0].Host != "reads.example.edu" ||
-		fake.endpoints[0].LoginUser != "runner" {
-		t.Errorf("transfer endpoint = %+v, want the storage's host and login user", fake.endpoints)
+	if len(fake.opened) == 0 || fake.opened[0].Host != "reads.example.edu" ||
+		fake.opened[0].LoginUser != "runner" {
+		t.Errorf("opened storage = %+v, want the storage's host and login user", fake.opened)
 	}
 	// Port 22 is supplied when the storage names none, since a transfer needs one.
-	if fake.endpoints[0].Port != 22 {
-		t.Errorf("port = %d, want 22", fake.endpoints[0].Port)
+	if fake.opened[0].Port != 22 {
+		t.Errorf("port = %d, want 22", fake.opened[0].Port)
 	}
-	// The parent directory is made first: a product may name a path no run has created.
-	if len(fake.dirs) != 1 || fake.dirs[0] != "/scratch" {
-		t.Errorf("directories created = %v, want [/scratch]", fake.dirs)
+	// What the upload proved is recorded on the product.
+	if sum, _ := uploaded["checksum"].(string); uploaded["sizeBytes"] != float64(4) || !strings.HasPrefix(sum, "sha256:") {
+		t.Errorf("product after upload = %v, want its size and sha256 recorded", uploaded)
 	}
 
 	rec = h.download(productID, tokenAlice)
@@ -242,7 +307,7 @@ func TestDataProductUploadAcceptsMultipart(t *testing.T) {
 	}
 	// The remote name comes from the product, not from the part's filename: a product
 	// names where its data lives, and an upload does not get to move it.
-	if got := fake.content["/scratch/reads"]; got != "GATTACA" {
+	if got := fake.get("/scratch/reads"); got != "GATTACA" {
 		t.Errorf("remote content = %q, want GATTACA", got)
 	}
 }
@@ -254,7 +319,7 @@ func TestDataProductContentRespectsShares(t *testing.T) {
 	fake := h.withFakeTransport()
 
 	_, productID := h.seedProduct("reads", tokenAlice)
-	fake.content["/scratch/reads"] = "ACGT"
+	fake.put("/scratch/reads", "ACGT")
 
 	// A stranger reaches neither, and nothing is attempted against the host.
 	if rec := h.download(productID, tokenBob); rec.Code != http.StatusForbidden {
@@ -275,7 +340,7 @@ func TestDataProductContentRespectsShares(t *testing.T) {
 	if rec := h.upload(productID, tokenBob, "nope"); rec.Code != http.StatusForbidden {
 		t.Errorf("READ upload: status = %d, want 403", rec.Code)
 	}
-	if got := fake.content["/scratch/reads"]; got != "ACGT" {
+	if got := fake.get("/scratch/reads"); got != "ACGT" {
 		t.Errorf("a refused upload changed the remote file: %q", got)
 	}
 
@@ -284,7 +349,7 @@ func TestDataProductContentRespectsShares(t *testing.T) {
 	if rec := h.upload(productID, tokenBob, "TTTT"); rec.Code != http.StatusOK {
 		t.Errorf("WRITE upload: status = %d, want 200", rec.Code)
 	}
-	if got := fake.content["/scratch/reads"]; got != "TTTT" {
+	if got := fake.get("/scratch/reads"); got != "TTTT" {
 		t.Errorf("remote content = %q, want TTTT", got)
 	}
 }
@@ -298,7 +363,7 @@ func TestDataProductContentNeedsNoStorageShare(t *testing.T) {
 	fake := h.withFakeTransport()
 
 	storageID, productID := h.seedProduct("reads", tokenAlice)
-	fake.content["/scratch/reads"] = "ACGT"
+	fake.put("/scratch/reads", "ACGT")
 	h.shareProductWithUser(productID, "bob", "READ", tokenAlice)
 
 	// Bob cannot so much as read the storage record.
@@ -390,64 +455,52 @@ func TestDataProductContentReportsUnreachableHost(t *testing.T) {
 	}
 }
 
-// The staging file a download is served from is removed once the response is written:
-// a server that kept one copy per request would fill its disk with other people's data.
-func TestDataProductDownloadCleansUpStagingFiles(t *testing.T) {
-	h := newHarness(t)
-	fake := h.withFakeTransport()
-
-	_, productID := h.seedProduct("reads", tokenAlice)
-	fake.content["/scratch/reads"] = "ACGT"
-
-	before := stagingFileCount(t)
-	for range 3 {
-		if rec := h.download(productID, tokenAlice); rec.Code != http.StatusOK {
-			t.Fatalf("download: status = %d, want 200", rec.Code)
-		}
-	}
-	if after := stagingFileCount(t); after != before {
-		t.Errorf("staging entries went from %d to %d; downloads left copies behind", before, after)
-	}
-}
-
-// stagingFileCount counts the temporary directories a download stages content in.
-func stagingFileCount(t *testing.T) int {
-	t.Helper()
-	entries, err := os.ReadDir(os.TempDir())
-	if err != nil {
-		t.Fatalf("read temp dir: %v", err)
-	}
-	n := 0
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "airavata-download-") {
-			n++
-		}
-	}
-	return n
-}
-
 // An upload past the cap is reported as too large rather than as malformed, and
 // nothing reaches the host: the body is refused while it is still being staged.
 func TestDataProductUploadRefusesOversizedBody(t *testing.T) {
 	h := newHarness(t)
-	fake := h.withFakeTransport()
-
-	original := datactl.MaxUploadBytes
-	datactl.MaxUploadBytes = 8
-	t.Cleanup(func() { datactl.MaxUploadBytes = original })
+	fake := h.withFakeHost(transfer.Limits{MaxBytes: 8})
 
 	_, productID := h.seedProduct("reads", tokenAlice)
 
 	if rec := h.upload(productID, tokenAlice, "ACGTACGTACGT"); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized upload: status = %d, want 413\nbody: %s", rec.Code, rec.Body.String())
 	}
-	if len(fake.uploads) != 0 {
-		t.Errorf("an oversized upload still reached the host: %v", fake.uploads)
+	if fake.has("/scratch/reads") {
+		t.Errorf("an oversized upload still wrote content: %q", fake.get("/scratch/reads"))
 	}
 
 	// A body inside the cap is unaffected.
 	if rec := h.upload(productID, tokenAlice, "ACGT"); rec.Code != http.StatusOK {
 		t.Errorf("upload within the cap: status = %d, want 200\nbody: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The upload cap applies to uploads alone, whatever their shape, and leaves nothing on
+// the host; staging is capped separately.
+func TestDataProductUploadCapRefusesLargeBodies(t *testing.T) {
+	h := newHarness(t)
+	fake := h.withFakeHostAndUploadCap(transfer.Limits{}, 8)
+	_, productID := h.seedProduct("reads", tokenAlice)
+
+	if rec := h.upload(productID, tokenAlice, "ACGTACGTACGT"); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("upload with a length past the cap: status = %d, want 413\n%s", rec.Code, rec.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/data-products/"+productID+"/content",
+		io.MultiReader(strings.NewReader("ACGTAC"), strings.NewReader("GTACGT")))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Authorization", "Bearer "+tokenAlice)
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	h.srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("upload of unknown length past the cap: status = %d, want 413\n%s", rec.Code, rec.Body.String())
+	}
+	if fake.has("/scratch/reads") {
+		t.Errorf("an oversized upload wrote content: %q", fake.get("/scratch/reads"))
+	}
+	if rec := h.upload(productID, tokenAlice, "ACGTACGT"); rec.Code != http.StatusOK {
+		t.Errorf("upload at the cap: status = %d, want 200\n%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -458,7 +511,7 @@ func TestDataProductUploadRejectsMultipartWithoutFilePart(t *testing.T) {
 	fake := h.withFakeTransport()
 
 	_, productID := h.seedProduct("reads", tokenAlice)
-	fake.content["/scratch/reads"] = "ACGT"
+	fake.put("/scratch/reads", "ACGT")
 
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -478,7 +531,56 @@ func TestDataProductUploadRejectsMultipartWithoutFilePart(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("multipart without a file part: status = %d, want 400\nbody: %s", rec.Code, rec.Body.String())
 	}
-	if got := fake.content["/scratch/reads"]; got != "ACGT" {
+	if got := fake.get("/scratch/reads"); got != "ACGT" {
 		t.Errorf("remote content = %q, want it untouched", got)
+	}
+}
+
+// A product renamed or deleted while its content uploads keeps the change; the upload's record is refused.
+func TestUploadDoesNotOverwriteAProductChangedMidTransfer(t *testing.T) {
+	h := newHarness(t)
+	fake := h.withFakeTransport()
+	_, productID := h.seedProduct("reads", tokenAlice)
+
+	fake.beforeWrite = func() {
+		h.db.Exec(`UPDATE data_products SET path = '/scratch/renamed' WHERE data_id = ?`, productID)
+	}
+	if rec := h.upload(productID, tokenAlice, "ACGT"); rec.Code != http.StatusConflict {
+		t.Fatalf("upload over a renamed product: status = %d, want 409\nbody: %s", rec.Code, rec.Body.String())
+	}
+	out := h.mustDo(http.MethodGet, "/api/v1/data-products/"+productID, tokenAlice, nil, http.StatusOK)
+	if out["path"] != "/scratch/renamed" || out["sizeBytes"] != nil || out["provisionStatus"] != "REGISTERD" {
+		t.Errorf("product after the refused upload = %v, want the rename kept and nothing recorded", out)
+	}
+
+	fake.beforeWrite = func() {
+		h.db.Exec(`DELETE FROM data_products WHERE data_id = ?`, productID)
+	}
+	h.db.Exec(`UPDATE data_products SET path = '/scratch/reads' WHERE data_id = ?`, productID)
+	if rec := h.upload(productID, tokenAlice, "ACGT"); rec.Code != http.StatusConflict {
+		t.Fatalf("upload over a deleted product: status = %d, want 409\nbody: %s", rec.Code, rec.Body.String())
+	}
+	h.mustDo(http.MethodGet, "/api/v1/data-products/"+productID, tokenAlice, nil, http.StatusNotFound)
+}
+
+// Re-pointing a product forgets what was verified at its old location; renaming it does not.
+func TestRepointingAProductClearsWhatWasVerified(t *testing.T) {
+	h := newHarness(t)
+	h.withFakeTransport()
+	storageID, productID := h.seedProduct("reads", tokenAlice)
+	if rec := h.upload(productID, tokenAlice, "ACGT"); rec.Code != http.StatusOK {
+		t.Fatalf("upload: status = %d\nbody: %s", rec.Code, rec.Body.String())
+	}
+	update := map[string]any{"dataName": "renamed", "isFile": true, "path": "/scratch/reads", "dataStorageId": storageID}
+	out := h.mustDo(http.MethodPut, "/api/v1/data-products/"+productID, tokenAlice, update, http.StatusOK)
+	if out["sizeBytes"] != float64(4) || out["checksum"] == nil {
+		t.Errorf("renamed product = %v, want what was verified kept", out)
+	}
+	update["path"] = "/scratch/other"
+	out = h.mustDo(http.MethodPut, "/api/v1/data-products/"+productID, tokenAlice, update, http.StatusOK)
+	for _, field := range []string{"sizeBytes", "checksum", "versionId", "verifiedAt"} {
+		if out[field] != nil {
+			t.Errorf("re-pointed product %s = %v, want it cleared", field, out[field])
+		}
 	}
 }

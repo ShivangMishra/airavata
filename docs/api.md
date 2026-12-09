@@ -4,7 +4,7 @@ Base URL: `http://localhost:9095` (default `SERVER_PORT` is `9095`; override via
 
 This page is the narrative reference, with a worked `curl` example per endpoint. [`openapi.yaml`](openapi.yaml) beside it is the same API as a machine-readable OpenAPI 3.1 description, for client generation and for loading into Swagger UI or Redoc.\n\nSharing works the same way for every record that supports it, so it is documented once in **[sharing.md](sharing.md)** — the access model, who may grant what, and worked examples — rather than repeated under each resource below.
 
-All request/response bodies are JSON (`Content-Type: application/json`). Writes require an `Authorization: Bearer <token>` header for a principal with `ADMIN` or `SUPER_ADMIN` authority; catalog reads (`GET` on clusters, partitions, application templates and batch deployments) need a token but no particular role — any authenticated caller may read them; anonymous callers get `401`. [SSH credentials](#ssh-credentials), [groups](#groups), [cluster configs](#slurm-cluster-configs), [data products](#data-products) and [SCP data storages](#scp-data-storages) are the exception on writes — they are reached through ownership (and, for all but a credential, sharing rules) rather than platform roles, so any authenticated caller may create them, and reads are limited to their owner and whoever they are shared with. See INSTALL.md for how to obtain the root token.
+All request/response bodies are JSON (`Content-Type: application/json`). Writes require an `Authorization: Bearer <token>` header for a principal with `ADMIN` or `SUPER_ADMIN` authority; catalog reads (`GET` on clusters, partitions, application templates and batch deployments) need a token but no particular role — any authenticated caller may read them; anonymous callers get `401`. [SSH credentials](#ssh-credentials), [groups](#groups), [cluster configs](#slurm-cluster-configs), [data products](#data-products) and [data storages](#data-storages) are the exception on writes — they are reached through ownership (and, for all but a credential, sharing rules) rather than platform roles, so any authenticated caller may create them, and reads are limited to their owner and whoever they are shared with. See INSTALL.md for how to obtain the root token.
 
 ## Error responses
 
@@ -954,6 +954,7 @@ DELETE /api/v1/slurm-cluster-configs/{slurmClusterConfigId}
 |---|---|
 | `403 Forbidden` | the config is not shared with the caller for what they asked to do; or a grantee tried to delete it or read its share list |
 | `404 Not Found` | no such config, cluster or credential |
+| `409 Conflict` | (delete) processes or data products tracked in place still reference the config; disable it instead |
 
 ### Disable and Enable a Slurm Cluster Config
 
@@ -1372,7 +1373,71 @@ Returned when e.g. `templateId` or `slurmRunSection` is blank, `defaultBatchJobC
 }
 ```
 
+## Data Storages
+
+A data storage is a place datasets live: an SSH host reached over SCP, or an S3 or S3-compatible bucket. Every kind shares one table, one route family and one sharing type. `kind` picks the driver; `config` holds that kind's non-secret settings and is validated strictly by the driver (unknown fields are a `400`). A kind this server has no driver for is a `400`.
+
+```
+GET    /api/v1/data-storages                                   (storage:list)
+GET    /api/v1/data-storages/me
+GET    /api/v1/data-storages/shared-with-me
+POST   /api/v1/data-storages
+GET    /api/v1/data-storages/{dataStorageId}                   (READ)
+PUT    /api/v1/data-storages/{dataStorageId}                   (WRITE; see below)
+DELETE /api/v1/data-storages/{dataStorageId}                   (owner)
+
+GET|POST /api/v1/data-storages/{dataStorageId}/shares          (owner)
+PUT|DELETE /api/v1/data-storages/{dataStorageId}/shares/{sharingId} (owner)
+```
+
+**Request**
+
+| Field | Type | Notes |
+|---|---|---|
+| `dataName` | string | required, cannot be blank |
+| `kind` | string | required; `SCP` or `S3`. Fixed once registered |
+| `config` | object | required. `SCP`: `host`, `port` (default `22`), `loginUser`, `rootPath` (optional; confines every path to it, lexically only: symbolic links under it are followed, see [Data storage](data-product.md#data-storage); kept when the storage is updated through the deprecated SCP routes, whose body has no field for it). `S3`: `bucket`, `region`, `prefix`, `endpoint`, `forcePathStyle`, `caBundle`, `sse`, `requesterPays` — see [S3 storage](data-product.md#s3-storage). Never a secret |
+| `sshCredentialId` | string \| null | SSH kinds: required, an [SSH credential](#ssh-credentials) you own |
+| `credentialId` | string \| null | other kinds: a [credential](#credentials) you own, of a kind the driver accepts (`S3`: `AWS_ACCESS_KEY`) |
+| `anonymous` | boolean | other kinds: `true` for a public bucket instead of a credential |
+
+Exactly one of the three authentication fields applies, as the kind requires; more than one is a `400`.
+
+```bash
+curl -s -X POST localhost:9095/api/v1/data-storages \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"dataName":"hpc-scratch","kind":"SCP","config":{"host":"login.example.edu","loginUser":"runner"},"sshCredentialId":"'"$KEY_ID"'"}'
+```
+
+**Response — `201 Created`**
+
+```json
+{
+  "dataId": "d1e2f3a4-5b6c-4d7e-8f90-1a2b3c4d5e6f",
+  "dataName": "hpc-scratch",
+  "ownerId": "cilogon:12345",
+  "kind": "SCP",
+  "config": { "host": "login.example.edu", "port": 22, "loginUser": "runner" },
+  "sshCredentialId": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+  "sshCredential": { "sshCredentialId": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e", "sshCredentialName": "hpc", "publicKey": "ssh-ed25519 AAAA…", "fullInteractive": false, "ownerId": "cilogon:12345" },
+  "credentialId": null,
+  "credential": null,
+  "anonymous": false,
+  "createdAt": 1795392000000,
+  "updatedAt": 1795392000000,
+  "permission": "WRITE"
+}
+```
+
+Credentials appear only as their public summaries. `createdAt` is `0` for storages registered before kinds existed.
+
+**Who may change what.** Standing works as below. On `PUT`, `kind` cannot change. For an SSH-family storage a `WRITE` grantee may change everything, as on `/scp-data-storages`. For any other kind, changing `config` or the credential needs the owner — not a grantee and not an admin, who may rename it only — so nobody else can point the owner's credential at an endpoint of their choosing. A `PUT` that changes `config` points the storage somewhere else, so it also clears what transfers verified on its products (`sizeBytes`, `checksum`, `versionId`, `verifiedAt`); the next upload or stage-out records them again. A rename keeps them.
+
+`DELETE` is `409 Conflict` while the storage holds products or is used by a run that has not finished, and takes its shares with it. A generic credential cannot be deleted while a storage presents it.
+
 ## SCP Data Storages
+
+**Deprecated.** `/api/v1/scp-data-storages` is a façade over [data storages](#data-storages) restricted to kind `SCP`, with the request and response bodies it has always had. Its responses carry `Deprecation` (RFC 9745) and `Link: </api/v1/data-storages>; rel="successor-version"`; a storage of another kind is `404` here, its share routes included. Shares made under either path are the same shares.
 
 An SCP data storage is a host and location that datasets are staged through. It names the host its data sits on, the account it is reached as, and the [SSH credential](#create-ssh-credential) presented for that account, and belongs to whoever registered it. A [data product](#data-products) names one as where its dataset lives, and a [data staging task](#create-data-staging-task) moves files between two of them.
 
@@ -1464,7 +1529,7 @@ The credential is inlined as its safe (public-only) summary — the private mate
 }
 ```
 
-`DELETE` returns `204 No Content`, or `409 Conflict` when data products are still registered on the storage. Deleting one takes its shares with it.
+`DELETE` returns `204 No Content`, or `409 Conflict` when data products are still registered on the storage or a run that has not finished stages through it. Deleting one takes its shares with it.
 
 ### Share an SCP Data Storage
 
@@ -1530,7 +1595,7 @@ curl -s -X POST localhost:9095/api/v1/data-products \
 | `isFile` | boolean | required; `false` for a directory |
 | `path` | string | required, cannot be blank |
 | `dataStorageId` | string | required, must reference a storage the caller can reach |
-| `dataStorageType` | string \| null | optional, `SCP`; defaults to `SCP` |
+| `dataStorageType` | string \| null | optional; set from the storage's kind, and a `400` if it disagrees |
 
 There is no `ownerId` and no `provisionStatus`: ownership comes from the token, and the lifecycle state is the server's to move. A body carrying either is accepted and ignored.
 
@@ -1554,9 +1619,9 @@ There is no `ownerId` and no `provisionStatus`: ownership comes from the token, 
 
 `PUT` takes the same body and needs `WRITE` **plus** access to the storage it names; the owner, provision status and creation time are never rewritten from a request.
 
-A product names no credential of its own: the host its data sits on and the account it is reached as both come from its [storage](#scp-data-storages), so there is nothing here that could disagree with them. `dataStorageId` carries no foreign key — it is qualified by `dataStorageType` — so it is resolved by the service: an unknown id is `404` and one the caller cannot reach is `403`.
+A product names no credential of its own: the host its data sits on and the account it is reached as both come from its [storage](#data-storages), so there is nothing here that could disagree with them. `dataStorageId` carries no foreign key yet, so it is resolved by the service: an unknown id is `404` and one the caller cannot reach is `403`. The path is checked against the storage when a product is registered or moved to another path or storage, and refused with a `400` that says why: under an SCP `rootPath` it must be relative and may not contain `..`, on S3 it is a key relative to the prefix, and a file's path never ends in `/`. A path stored before is not checked again, so an older product stays editable. On an SCP storage with no `rootPath`, `..` is passed to the host as scp always did. `READ` on the storage is enough to register a product there and read it; writing its bytes (an upload, an upload plan, a run's stage-out) needs the caller or the product's owner to hold `WRITE` on the storage, so `READ` on a storage never becomes a write through a product registered on it. A product's `dataStorageType` is its storage's kind, or `HPC` for an output tracked in place on a cluster's work area; such a product also carries that cluster config's id as `computeConfigId`.
 
-`DELETE` returns `204 No Content`, is refused for anyone but the owner and admins, and takes the product's shares with it.
+`DELETE` returns `204 No Content`, is refused for anyone but the owner and admins, and takes the product's shares with it. It is `409 Conflict` while a run that has not finished (its latest status is `SUBMITTED` or `RUNNING`) stages the product; a finished run's staging task keeps the path and URI it staged. A run that is retried counts again until it finishes, and a retried task whose product was deleted fails rather than writing to the old path.
 
 ### Upload and Download Data Product Content
 
@@ -1565,7 +1630,7 @@ GET /api/v1/data-products/{dataProductId}/content
 PUT /api/v1/data-products/{dataProductId}/content
 ```
 
-The routes above register *where* a dataset lives; these two move the bytes. The content is fetched from — or written to — the product's `path` on its [storage](#scp-data-storages), over the same SCP implementation a [data staging task](#create-data-staging-task) uses.
+The routes above register *where* a dataset lives; these two move the bytes. The content is streamed from — or to — the product's `path` on its [storage](#scp-data-storages), through the same storage driver and copy engine a [data staging task](#create-data-staging-task) uses. Nothing is staged on the server's disk, with one exception below.
 
 | Route | Standing needed |
 |---|---|
@@ -1603,7 +1668,9 @@ curl -s -X PUT localhost:9095/api/v1/data-products/"$DATA_PRODUCT_ID"/content \
   -F file=@sample.fasta
 ```
 
-The remote name always comes from the product's `path`, never from a part's filename: a product names where its data lives, and an upload does not get to move it. Missing parent directories are created first. Bodies are capped at 5 GiB, since the content is staged on the server's disk before it is sent on; a larger one is `413`.
+The remote name always comes from the product's `path`, never from a part's filename: a product names where its data lives, and an upload does not get to move it. Missing parent directories are created first. The content is written beside the final name and moved into place only once every byte has arrived, so a failed upload never leaves a truncated file at the product's path.
+
+A raw body with a `Content-Length` is streamed straight to the storage. A multipart part has no length of its own, and SCP must announce the size first, so that content is buffered (in memory up to 8 MiB, then in `AIRAVATA_RELAY_SPOOL_DIR`) up to `AIRAVATA_RELAY_SPOOL_MAX_BYTES` (5 GiB by default); a larger one is `413`. On S3, content of unknown length goes up in `AIRAVATA_S3_PART_BYTES` parts (8 MiB by default), and S3 takes at most 10,000 of them, so it can be at most about 78 GiB by default; send a raw body with `Content-Length` for anything larger. `AIRAVATA_UPLOAD_MAX_BYTES` (5 GiB by default, `0` for none) caps every upload through this route, and `AIRAVATA_RELAY_MAX_BYTES`, when set, caps it too. A client that sends nothing for 2 minutes in the middle of a body is cut off, and the upload fails with nothing stored. See INSTALL.md "Data transfers".
 
 `PUT` rather than `POST` because the product already names where its content goes, so sending it twice puts the same bytes in the same place rather than creating a second anything.
 
@@ -1620,25 +1687,29 @@ The remote name always comes from the product's `path`, never from a part's file
   "dataStorageId": "d1e2f3a4-5b6c-4d7e-8f90-1a2b3c4d5e6f",
   "dataStorageType": "SCP",
   "createdAt": 1755043200000,
+  "sizeBytes": 4096,
+  "checksum": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "verifiedAt": 1755043260000,
   "permission": "WRITE"
 }
 ```
 
-A successful upload is what moves a product from `REGISTERD` to `PROVISIONED` — the data it was registered for is now where it says. A failed one leaves the status alone: the response already reports the failure, and a transfer that could not reach the host says nothing about whatever was provisioned there before.
+`sizeBytes`, `checksum` (`sha256:<hex>` or `crc32c:<base64>`), `versionId` and `verifiedAt` are server-maintained: they record what the last upload or stage-out proved about the content, and cannot be set by a request. Changing a product's `path`, `dataStorageId` or `isFile` clears them.
+
+A successful upload, or a run's stage-out to the product (or its output tracked in place being found), is what moves a product from `REGISTERD` to `PROVISIONED` — the data it was registered for is now where it says. A failed one leaves the status alone: the response already reports the failure, and a transfer that could not reach the host says nothing about whatever was provisioned there before.
 
 **Failures**
 
 | Status | Means |
 |---|---|
-| `400` | the product is a directory, is not on SCP storage, or the body could not be read |
-| `403` | no `READ` (download) or `WRITE` (upload) standing on the product |
-| `404` | no such product |
-| `409` | the product names no path, or its storage is missing the host, login user or credential |
-| `413` | the body ran past the upload cap |
-| `502` | the storage host could not be reached, or refused the transfer |
+| `400` | the product is a directory, or the body could not be read |
+| `403` | no `READ` (download) or `WRITE` (upload) standing on the product; for an upload, neither the caller nor the product's owner holds `WRITE` on its storage; or the storage refused the account access |
+| `404` | no such product, or (download) nothing is stored at its path |
+| `409` | the product names no path, its storage is missing the host, login user or credential, or (upload) the product was re-pointed or deleted while its content uploaded — the change stands and nothing is recorded |
+| `413` | the body ran past `AIRAVATA_UPLOAD_MAX_BYTES` or `AIRAVATA_RELAY_MAX_BYTES`, or, for a body of unknown length, the spool cap |
+| `502` | the storage host could not be reached, or the transfer failed |
 
-A `502` is the host's failure rather than the request's; the underlying SSH error is logged server-side and kept out of the response body.
-
+A `502` is the host's failure rather than the request's; the underlying error is logged server-side and kept out of the response body.
 
 ### Share a Data Product
 
@@ -1687,6 +1758,8 @@ DELETE /api/v1/credentials/{credentialId}  (owner)
 | `AZURE_STORAGE_SHARED_KEY` | `{accountName, accountKey}` | `accountName`, `keyFingerprint` |
 | `AZURE_STORAGE_SAS` | `{accountName, sasToken}` | `accountName`, `permissions`; `expiresAt` from the token's `se` |
 | `AZURE_SERVICE_PRINCIPAL` | `{tenantId, clientId, clientSecret}` | `tenantId`, `clientId` |
+
+Only `AWS_ACCESS_KEY` is used by a storage kind today (`S3`). The GCP and Azure kinds are accepted and stored for drivers to come; no storage can present one yet.
 
 Unknown fields in a secret are rejected (`400`), except in a GCP key file, which is stored as Google issued it, its `token_uri` included (a GCP driver will pin the token endpoint to Google's rather than trust that field). Other GCP credential configurations (`external_account`, `impersonated_service_account`, `authorized_user`) are refused, because they can name URLs and programs the server would fetch or run.
 
@@ -1864,9 +1937,9 @@ CONFIDENCE_SCORES_DATA_ID=$(curl -s -X POST localhost:9095/api/v1/data-products 
 | `rankedModels` (output) | `FILE_LIST` | `$RANKED_MODELS_DATA_ID` | `hpc-scratch` on the cluster's login host | `/scratch/airavata/alphafold/results/run-1/ranked_models` |
 | `confidenceScores` (output) | `FILE` | `$CONFIDENCE_SCORES_DATA_ID` | `hpc-scratch` on the cluster's login host | `/scratch/airavata/alphafold/results/run-1/confidence_scores.json` |
 
-Note that launching currently builds staging tasks for the single-`FILE` declarations
-only: the `FILE_LIST` and `DIRECTORY` branches are stubs, so `rankedModels` is registered
-and carried by the run but not yet staged off the cluster by it.
+Launching stages every data declaration: `fastaFile` is copied in, and when the job ends
+`confidenceScores` and every file under the run's `rankedModels/` directory are copied back
+out to their products (a `FILE_LIST` output is collected into one directory product).
 
 Registering a product records where a dataset is or will be; it does not touch the host,
 and an output product's path need not exist yet. The three `dataId` values are what the
@@ -1968,7 +2041,7 @@ it is rejected rather than keeping what the run was created with.
 | Field | Type | Notes |
 |---|---|---|
 | `templateInputId` / `templateOutputId` | string | required, cannot be blank. Names a declaration on the deployment's template |
-| `value` | string \| null | for a `STRING`, `INTEGER`, `FLOAT` or `BOOLEAN` declaration, a JSON document: `{"value": "…"}` for a single value, `{"values": [...]}` for a list. For a `FILE`, `FILE_LIST` or `DIRECTORY` declaration, the `dataId` of a registered [data product](#register-the-runs-data-products). A `FILE` output may instead carry `TRACK_IN_PLACE`: launching registers a data product at the path the job writes the file to and swaps the value for its `dataId`, nothing is copied, and the product is removed again if the job did not produce the file |
+| `value` | string \| null | for a `STRING`, `INTEGER`, `FLOAT` or `BOOLEAN` declaration, a JSON document: `{"value": "…"}` for a single value, `{"values": [...]}` for a list. For a `FILE`, `FILE_LIST` or `DIRECTORY` declaration, the `dataId` of a registered [data product](#register-the-runs-data-products). A `FILE` output may instead carry `TRACK_IN_PLACE`: launching registers a data product at the path the job writes the file to and swaps the value for its `dataId`, nothing is copied, and the product is removed again if the job did not produce the file, unless it was re-pointed meanwhile |
 | `templateInputMappingId` / `templateOutputMappingId` | string | echoed on reads, ignored on writes |
 
 Which of those two a mapping carries follows from the type of the declaration it names,
@@ -2091,7 +2164,9 @@ POST /api/v1/processes/{processId}/launch
 Turns a submitted run into the tasks that will carry it out. **Owner-scoped**, like the
 [task routes](#process-tasks) and unlike the process reads: launching reaches a host
 under the identity the run was submitted with, so it is the owner's to trigger — the
-owner or a platform admin, everyone else `403 Forbidden`.
+owner or a platform admin, everyone else `403 Forbidden`. An admin launching or
+retrying someone else's run is checked for its data products and storages as the run's
+owner, whose access the run stages with.
 
 There is no body. What it records, for a `BATCH_JOB`, is:
 
@@ -2126,14 +2201,17 @@ returns. The tasks themselves are read back through the run's task collections.
 | Status | Cause |
 |---|---|
 | `401 Unauthorized` | no token |
-| `403 Forbidden` | the run belongs to another user |
+| `403 Forbidden` | the run belongs to another user; an output mapping names a data product the caller holds below `WRITE` (a run's output overwrites it); or an output's storage is one that neither the caller nor the product's owner holds `WRITE` on |
 | `404 Not Found` | no such process, or a `dataId` in a file mapping resolves to nothing |
-| `409 Conflict` | the run has already been launched; its [cluster config is disabled](#disable-and-enable-a-slurm-cluster-config); or it cannot be launched as it stands — its deployment names no cluster or no template, or nothing supplies a work directory |
+| `409 Conflict` | the run has already been launched; its [cluster config is disabled](#disable-and-enable-a-slurm-cluster-config); or it cannot be launched as it stands — its deployment names no cluster or no template, or nothing supplies a work directory; a required data input has no value; a mapped data product is of the wrong kind (a file where a directory is declared, or the reverse; a `FILE_LIST` input takes file products, a `DIRECTORY` or `FILE_LIST` output a directory product) or names no storage or path; a `FILE_LIST` value is not `{"values": [ids]}` or a JSON array of ids; an input or output name is not a [valid path](application.md) under the work directory; `TRACK_IN_PLACE` is given for an output that is not a `FILE`; no transfer strategy the server allows can stage a product (`AIRAVATA_TRANSFER_STRATEGIES`); or an output is a product tracked in place that another unfinished run is still producing. A data input or output mapped to no value (null or empty) is not staged. Nothing is saved when a launch is refused, so it can be launched again once fixed |
 
 Launching is **not idempotent** — it writes a task per staged file — so a second call is
-refused with `409` rather than doubling the work. Only `FILE` declarations are staged
-today: the `FILE_LIST` and `DIRECTORY` branches are stubs, so a run carrying those is
-launched without staging tasks for them.
+refused with `409` rather than doubling the work. If the submission workflow cannot be
+started, the launch answers `500`, the run is marked `FAILED` and its submission workflow is
+recorded `FAILED`, so the run can be [retried](#retry-a-process). Every data declaration is
+staged: a `FILE` as one file, a `DIRECTORY` as the tree under it, a `FILE_LIST` input as each
+listed file under `<name>/`, and a `FILE_LIST` output as the directory `<name>/` collected
+into one directory product (see [task paths](#process-tasks)).
 
 ### Retry a Process
 
@@ -2155,6 +2233,8 @@ Inside the new workflow, every [task](#process-tasks) that has already recorded 
 step that failed: staged inputs are not copied again, and a job that was submitted is
 not resubmitted.
 
+A retry checks `WRITE` again on every output it may still write, as the run's owner, so an output whose share was revoked since launch is refused (`403`). Inputs are not checked again: access to them was checked at launch, and a launched run keeps it.
+
 The new workflow appears straight away in the process's workflows as `RUNNING`, and the
 process records a new status — `SUBMITTED` when the submission is retried, `RUNNING`
 when the completion is — with a log saying what was retried.
@@ -2172,9 +2252,9 @@ curl -s -X POST localhost:9095/api/v1/processes/"$PROCESS_ID"/retry \
 | Status | Cause |
 |---|---|
 | `401 Unauthorized` | no token |
-| `403 Forbidden` | the run belongs to another user |
+| `403 Forbidden` | the run belongs to another user; an output not yet staged out names a data product the caller now holds below `WRITE`, or one on a storage that neither the caller nor the product's owner holds `WRITE` on; or a staging task created through the API (or by the previous release) and not yet completed writes to a storage the caller now holds below `WRITE` |
 | `404 Not Found` | no such process |
-| `409 Conflict` | a workflow of the run is still running; the run has not been launched; or no workflow's latest run failed |
+| `409 Conflict` | a workflow of the run is still running; the run has not been launched; an output not yet staged out is a product tracked in place that another unfinished run is still producing; no workflow's latest run failed; the run failed moments ago and is still recording it (retry in a moment); an output launch planned, not yet staged out, stages a data product that has since been deleted; or a staging task launch planned and not yet completed stages a data product re-pointed since launch (the task would still use the old location). Launch a new process for either |
 
 ## Process Statuses
 
@@ -2208,7 +2288,7 @@ Statuses come back oldest first. The newest one is also cached on the process it
 ]
 ```
 
-`status` is one of `CREATED`, `SUBMITTED`, `RUNNING`, `COMPLETED`, `FAILED`.
+`status` is one of `CREATED`, `SUBMITTED`, `RUNNING`, `COMPLETED`, `FAILED`. Launching records `SUBMITTED`; a run becomes `FAILED` when one of its workflows ends in error or cannot be started (except a submission workflow that fails after its job was submitted: the job is live, so the run stays `SUBMITTED`), and a retry records `SUBMITTED` (or `RUNNING` for a retried completion) again.
 
 A `statusId` from one process is not reachable through another process's path: the
 mismatch is a `404`, not another run's status.
@@ -2286,7 +2366,7 @@ DELETE /api/v1/processes/{processId}/{collection}/{taskId}
 | Field | Type | Notes |
 |---|---|---|
 | `onFailure` | string \| null | optional, one of `RETRY`, `SKIP`, `EXIT` |
-| `retryCount` | integer \| null | optional, cannot be negative |
+| `retryCount` | integer \| null | optional, cannot be negative. With `RETRY`, a failed task is retried up to this many times, 30 seconds apart; a staging failure no retry can fix (missing path, refused access or credentials, an untrusted certificate or unknown host, invalid path, unsupported operation) fails at once, except a run output not yet in the work directory, which is retried |
 | `taskOrder` | integer \| null | optional, cannot be negative — see ordering below |
 
 Listings come back in execution order: lower `taskOrder` first, tasks sharing an order run in parallel, and tasks with no order sort last rather than ahead of an explicitly ordered step.
@@ -2317,7 +2397,11 @@ curl -s -X POST localhost:9095/api/v1/processes/"$PROCESS_ID"/data-staging-tasks
 | `sourcePath` | string | required, cannot be blank. A single path, or a JSON array of paths |
 | `destinationPath` | string | required, cannot be blank |
 | `sourceDataStorageId` / `destinationDataStorageId` | string \| null | optional. Each end is a [storage](#scp-data-storages), which carries the host, the login user and the key it is reached under — so there is no separate credential to name |
-| `sourceDataStorageType` / `destinationDataStorageType` | string \| null | optional, one of `SCP`, `S3` |
+| `sourceDataStorageType` / `destinationDataStorageType` | string \| null | optional, one of `SCP`, `S3`, `HPC` (`HPC` names the process's own cluster config, by its id, as the run's work area) |
+
+A task whose source and destination are both storages copies one file from the source storage to the destination storage, under the storage owners' credentials; it does not touch the run's work directory.
+
+A task is read when it runs, so a `PUT` that changes the sources or destinations of a task launch planned takes effect if the task has not run yet: it then stages to or from where the edit points, under the same input or output. A stage-out edited away from its data product writes there but leaves the product's recorded size and checksum alone, and a retry checks `WRITE` on the storage it now names.
 
 **Response — `201 Created`**
 
@@ -2336,6 +2420,24 @@ curl -s -X POST localhost:9095/api/v1/processes/"$PROCESS_ID"/data-staging-tasks
   "taskOrder": 1
 }
 ```
+
+A task created or updated this way runs with the credentials of the records it names, so each side is checked: a storage named as the source needs `READ`, one named as the destination needs `WRITE`, and an `HPC` side must be the process's own cluster config; otherwise the request is `403 Forbidden` (`404` for a storage that does not exist). The task is executed in the staging model's shape: an SCP-to-HPC task stages in, an HPC-to-SCP task stages out, and an HPC-to-HPC task naming the same path on both sides is an output tracked in place. Launching a process creates its staging tasks itself, in a richer shape that the response also carries:
+
+| Field | Meaning |
+|---|---|
+| `direction` | `STAGE_IN` (storage to work directory) or `STAGE_OUT` |
+| `mappingId`, `dataProductId`, `dataStorageId` | the mapping served, the product and the storage staged; the last two are cleared if that record is deleted after the run finished |
+| `storageUri`, `storagePath`, `computePath` | where the data lives (a display URI that outlives the storage) and where it lands in the work directory; a directory ends with `/` |
+| `isDirectory` | a `DIRECTORY` input or output, or a `FILE_LIST` output collected into one directory product |
+| `strategy` | `RELAY` (streamed through the server) or `IN_PLACE` (an output tracked in place, only checked); chosen at launch, so a retry does the same thing. `SERVER_COPY` is accepted by `AIRAVATA_TRANSFER_STRATEGIES` but not chosen in this release |
+| `relayMode` | `STREAM`, or `SPOOL` when the bytes had to be buffered first |
+| `bytesTotal`, `bytesDone`, `objectsTotal`, `objectsDone` | progress, updated every few seconds |
+| `verification` | what the transfer proved: `CHECKSUM`, `PART_CHECKSUMS` or `SIZE_ONLY` |
+| `sourceVersion` | the source's revision and checksum observed at transfer |
+
+The six `source…`/`destination…` fields are kept for the previous release, which still reads them. They name a storage of a kind it does not know (`S3`) as `SCP`, so a rolled-back server fails such a task rather than dropping its data; read `direction` and `dataStorageId` for the real storage.
+
+Launch creates one task per (mapping, product): a `FILE` input or output goes to `<workDir>/<name>`, a `DIRECTORY` to `<workDir>/<name>/`, each file of a `FILE_LIST` input to `<workDir>/<name>/<index>-<basename>`, and a `FILE_LIST` output is collected from `<workDir>/<name>/`. The run section is given those same paths.
 
 ### Create Job Submission and Job Monitoring Tasks
 

@@ -127,7 +127,7 @@ jobs:
           docker logs s3; exit 1
 
       - name: Test
-        run: go test -race ./internal/storage/objectstore/ -run 'S3'
+        run: go test -race ./internal/storage/objectstore/ ./internal/server/ -run 'S3'
 
       # Once more over HTTPS with a private CA: aws-chunked uploads and caBundle only show there.
       - name: Start S3 server over TLS
@@ -146,5 +146,72 @@ jobs:
       - name: Test over TLS
         run: |
           AIRAVATA_TEST_S3_ENDPOINT=https://localhost:17071 AIRAVATA_TEST_S3_CA_FILE="$RUNNER_TEMP/tls/cert.pem" \
-            go test -race ./internal/storage/objectstore/ -run 'S3'
+            go test -race ./internal/storage/objectstore/ ./internal/server/ -run 'S3'
 
+  # The schema tests that SQLite cannot prove: every migration applied on PostgreSQL
+  # must match AutoMigrate of the entities, and the constraints must hold.
+  postgres:
+    name: PostgreSQL schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: airavata
+          POSTGRES_USER: airavata
+          POSTGRES_PASSWORD: "123456"
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U airavata -d airavata"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AIRAVATA_TEST_POSTGRES_DSN: postgres://airavata:123456@localhost:15432/airavata?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test -race ./internal/db/
+
+  # The previous release's server against a database this release migrated and seeded
+  # with rows only it writes, then this release reading back what the previous one
+  # wrote: the rollback half of the schema compatibility contract.
+  previous-release:
+    name: Previous release on the new schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: airavata
+          POSTGRES_USER: airavata
+          POSTGRES_PASSWORD: "123456"
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U airavata -d airavata"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AIRAVATA_DB_DSN: postgres://airavata:123456@localhost:15432/airavata?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check
+        env:
+          # A pull request is checked against the branch it targets; a push against the commit before it.
+          PREV_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: dev-tools/ci/previous-release.sh

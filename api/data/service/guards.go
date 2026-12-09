@@ -25,6 +25,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/apache/airavata/internal/storage"
+
 	"github.com/apache/airavata/api/data/repository"
 	iamrepo "github.com/apache/airavata/api/iam/repository"
 	sharingmodel "github.com/apache/airavata/api/sharing/model"
@@ -62,17 +64,20 @@ func (g productGuard) RequireControlled(ctx context.Context, id string) ([]strin
 	return []string{*product.OwnerID}, nil
 }
 
-// storageGuard shares SCP data storages.
-type storageGuard struct{ storageAccess }
-
-func (g storageGuard) ResourceType() sharingmodel.ResourceType {
-	return sharingmodel.ResourceTypeSCPDataStorage
+// storageGuard shares data storages; kind, when set, confines it to one kind as the SCP façade is.
+type storageGuard struct {
+	storageAccess
+	kind string
 }
 
-func (g storageGuard) Label() string { return "SCP data storage" }
+func (g storageGuard) ResourceType() sharingmodel.ResourceType {
+	return sharingmodel.ResourceTypeDataStorage
+}
+
+func (g storageGuard) Label() string { return "data storage" }
 
 func (g storageGuard) RequireControlled(ctx context.Context, id string) ([]string, error) {
-	storage, err := g.requireStorage(ctx, id)
+	storage, err := g.requireStorageOfKind(ctx, id, g.kind)
 	if err != nil {
 		return nil, err
 	}
@@ -136,20 +141,37 @@ func NewDataProductSharingService(
 	return sharingsvc.NewService(guard, db, sharing, groups, users)
 }
 
-// NewSCPDataStorageSharingService returns the sharing service for SCP data storages.
-func NewSCPDataStorageSharingService(
+// NewDataStorageSharingService returns the sharing service for data storages of every kind.
+func NewDataStorageSharingService(
 	db *gorm.DB,
-	storages *repository.SCPDataStorageRepository,
+	storages *repository.DataStorageRepository,
 	sharing *sharingrepo.Repository,
 	groups *iamrepo.GroupRepository,
 	users *iamrepo.UserRepository,
 	members *iamrepo.GroupMemberRepository,
 ) *sharingsvc.Service {
-	guard := storageGuard{storageAccess{
+	return newStorageSharingService(db, storages, sharing, groups, users, members, "")
+}
+
+// NewSCPDataStorageSharingService returns the sharing service behind the SCP façade, for SCP storages only.
+func NewSCPDataStorageSharingService(
+	db *gorm.DB,
+	storages *repository.DataStorageRepository,
+	sharing *sharingrepo.Repository,
+	groups *iamrepo.GroupRepository,
+	users *iamrepo.UserRepository,
+	members *iamrepo.GroupMemberRepository,
+) *sharingsvc.Service {
+	return newStorageSharingService(db, storages, sharing, groups, users, members, string(storage.KindSCP))
+}
+
+func newStorageSharingService(db *gorm.DB, storages *repository.DataStorageRepository, sharing *sharingrepo.Repository,
+	groups *iamrepo.GroupRepository, users *iamrepo.UserRepository, members *iamrepo.GroupMemberRepository, kind string) *sharingsvc.Service {
+	guard := storageGuard{storageAccess: storageAccess{
 		access:   sharingsvc.NewAccess(members),
 		storages: storages,
 		sharing:  sharing,
-	}}
+	}, kind: kind}
 	return sharingsvc.NewService(guard, db, sharing, groups, users)
 }
 

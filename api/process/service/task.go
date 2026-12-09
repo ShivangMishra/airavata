@@ -29,6 +29,7 @@ import (
 	"github.com/apache/airavata/internal/httpx"
 	"github.com/apache/airavata/internal/permission"
 
+	datamodel "github.com/apache/airavata/api/data/model"
 	dto "github.com/apache/airavata/api/process/dto"
 	model "github.com/apache/airavata/api/process/model"
 	"github.com/apache/airavata/api/process/repository"
@@ -56,6 +57,42 @@ type TaskService[T any, Req any] struct {
 	apply func(dst *T, src *Req)
 	// stamp records which process a new row belongs to.
 	stamp func(dst *T, processID string)
+	// check, when set, refuses a request naming what the caller may not use.
+	check func(ctx context.Context, proc *model.Process, req *Req) error
+}
+
+// StagingStorages checks the caller may stage through a data storage.
+type StagingStorages interface {
+	RequireStagingUse(ctx context.Context, id string, write bool) error
+}
+
+// checkStagingSides refuses storages the caller cannot read/write and any other cluster config.
+func checkStagingSides(storages StagingStorages) func(context.Context, *model.Process, *dto.DataStagingTaskRequest) error {
+	return func(ctx context.Context, proc *model.Process, r *dto.DataStagingTaskRequest) error {
+		configID := ""
+		if proc.BatchProcess != nil {
+			configID = proc.BatchProcess.SlurmClusterConfigID
+		}
+		if err := requireStagingSide(ctx, storages, configID, r.SourceDataStorageType, r.SourceDataStorageID, false); err != nil {
+			return err
+		}
+		return requireStagingSide(ctx, storages, configID, r.DestinationDataStorageType, r.DestinationDataStorageID, true)
+	}
+}
+
+// requireStagingSide refuses one side of a staging task the caller may not use.
+func requireStagingSide(ctx context.Context, storages StagingStorages, configID string,
+	typ *datamodel.DataStorageType, id *string, write bool) error {
+	if typ == nil || id == nil {
+		return nil
+	}
+	if *typ == datamodel.DataStorageTypeHPC {
+		if *id != configID {
+			return httpx.Forbidden("Access denied: a staging task may only name its own process's cluster config")
+		}
+		return nil
+	}
+	return storages.RequireStagingUse(ctx, *id, write)
 }
 
 // ListForProcess returns every task of one process, in execution order.
@@ -76,6 +113,9 @@ func (s *TaskService[T, Req]) Get(ctx context.Context, processID, taskID string)
 
 // Create adds a task to a process.
 func (s *TaskService[T, Req]) Create(ctx context.Context, processID string, req *Req) (*T, error) {
+	if err := s.checkRequest(ctx, processID, req); err != nil {
+		return nil, err
+	}
 	var out *T
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := s.requireProcessTx(ctx, tx, processID); err != nil {
@@ -102,6 +142,9 @@ func (s *TaskService[T, Req]) Create(ctx context.Context, processID string, req 
 // The process it belongs to is left alone: both ids come from the path, so a task can
 // be edited but never moved to a different run.
 func (s *TaskService[T, Req]) Update(ctx context.Context, processID, taskID string, req *Req) (*T, error) {
+	if err := s.checkRequest(ctx, processID, req); err != nil {
+		return nil, err
+	}
 	var out *T
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := s.requireProcessTx(ctx, tx, processID); err != nil {
@@ -136,6 +179,18 @@ func (s *TaskService[T, Req]) Delete(ctx context.Context, processID, taskID stri
 		return err
 	}
 	return s.tasks.Delete(ctx, task)
+}
+
+// checkRequest runs the kind's check outside the write transaction: it reads other verticals.
+func (s *TaskService[T, Req]) checkRequest(ctx context.Context, processID string, req *Req) error {
+	if s.check == nil {
+		return nil
+	}
+	proc, err := s.requireProcess(ctx, processID)
+	if err != nil {
+		return err
+	}
+	return s.check(ctx, proc, req)
 }
 
 // requireProcess loads the process and checks the caller may act on it: its owner, or
@@ -180,12 +235,23 @@ type (
 )
 
 // NewDataStagingTaskService returns a staging task service.
-func NewDataStagingTaskService(db *gorm.DB, tasks *repository.DataStagingTaskRepository, processes *repository.ProcessRepository) *DataStagingTaskService {
+func NewDataStagingTaskService(db *gorm.DB, tasks *repository.DataStagingTaskRepository, processes *repository.ProcessRepository,
+	storages StagingStorages) *DataStagingTaskService {
 	return &DataStagingTaskService{
 		db: db, tasks: tasks, processes: processes,
 		name:  "Data staging task",
-		apply: dto.ApplyDataStagingTaskRequest,
+		apply: applyDataStagingTaskRequest,
 		stamp: func(t *model.DataStagingTask, processID string) { t.ProcessID = &processID },
+		check: checkStagingSides(storages),
+	}
+}
+
+// applyDataStagingTaskRequest applies a request, re-deriving a launched task whose sides it changed.
+func applyDataStagingTaskRequest(t *model.DataStagingTask, r *dto.DataStagingTaskRequest) {
+	before := t.Sides()
+	dto.ApplyDataStagingTaskRequest(t, r)
+	if t.Direction != nil && t.Sides() != before {
+		t.Reshape()
 	}
 }
 

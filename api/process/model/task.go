@@ -21,9 +21,12 @@
 package model
 
 import (
-	data "github.com/apache/airavata/api/data/model"
+	"strings"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	data "github.com/apache/airavata/api/data/model"
 )
 
 type OnFailureAction string
@@ -70,7 +73,179 @@ type DataStagingTask struct {
 
 	// Determines the order of execution of tasks within a process. Lower numbers are executed first. Tasks with the same order number are executed in parallel.
 	TaskOrder *int `gorm:"column:task_order;type:int" json:"taskOrder,omitempty"`
+
+	// The staging model. One side of a task is a data storage (or nothing, for an output
+	// tracked in place) and the other the run's work area. The six columns above are
+	// still written for the previous release; a row written without these is read
+	// through LegacyShape.
+	Direction     *StagingDirection `gorm:"column:direction;type:varchar(16)" json:"direction,omitempty"`
+	MappingID     *string           `gorm:"column:mapping_id;type:varchar(36)" json:"mappingId,omitempty"`
+	DataProductID *string           `gorm:"column:data_product_id;type:varchar(36);index" json:"dataProductId,omitempty"`
+	DataProduct   *data.DataProduct `gorm:"foreignKey:DataProductID;references:ID;constraint:OnDelete:SET NULL,OnUpdate:CASCADE" json:"-"`
+	DataStorageID *string           `gorm:"column:data_storage_id;type:varchar(36);index" json:"dataStorageId,omitempty"`
+	DataStorage   *data.DataStorage `gorm:"foreignKey:DataStorageID;references:ID;constraint:OnDelete:SET NULL,OnUpdate:CASCADE" json:"-"`
+	// StorageURI is a display snapshot (scp://user@host/path) that survives deletions.
+	StorageURI  *string `gorm:"column:storage_uri;type:text" json:"storageUri,omitempty"`
+	StoragePath *string `gorm:"column:storage_path;type:text" json:"storagePath,omitempty"`
+	ComputePath *string `gorm:"column:compute_path;type:text" json:"computePath,omitempty"`
+	IsDirectory bool    `gorm:"column:is_directory;not null;default:false" json:"isDirectory"`
+
+	Strategy  *TransferStrategy `gorm:"column:strategy;type:varchar(32)" json:"strategy,omitempty"`
+	RelayMode *string           `gorm:"column:relay_mode;type:varchar(16)" json:"relayMode,omitempty"`
+
+	BytesTotal   *int64 `gorm:"column:bytes_total" json:"bytesTotal,omitempty"`
+	BytesDone    *int64 `gorm:"column:bytes_done" json:"bytesDone,omitempty"`
+	ObjectsTotal *int64 `gorm:"column:objects_total" json:"objectsTotal,omitempty"`
+	ObjectsDone  *int64 `gorm:"column:objects_done" json:"objectsDone,omitempty"`
+
+	// Verification is what the transfer actually proved: CHECKSUM, PART_CHECKSUMS or SIZE_ONLY.
+	Verification *string `gorm:"column:verification;type:varchar(32)" json:"verification,omitempty"`
+	// SourceVersion records the source's revision and checksum observed at transfer.
+	SourceVersion *string `gorm:"column:source_version;type:text" json:"sourceVersion,omitempty"`
 }
+
+// StagingDirection says which way a staging task moves data.
+type StagingDirection string
+
+const (
+	StageIn  StagingDirection = "STAGE_IN"
+	StageOut StagingDirection = "STAGE_OUT"
+)
+
+// TransferStrategy is how a staging task's bytes move, chosen at plan time.
+type TransferStrategy string
+
+const (
+	StrategyRelay      TransferStrategy = "RELAY"
+	StrategyDirect     TransferStrategy = "DIRECT"
+	StrategyServerCopy TransferStrategy = "SERVER_COPY"
+	StrategyInPlace    TransferStrategy = "IN_PLACE"
+	StrategyMount      TransferStrategy = "MOUNT"
+)
+
+// LegacyShape fills the staging-model fields of a row written by a release that knew only
+// the six source/destination columns, so both shapes are executed the same way.
+func (t *DataStagingTask) LegacyShape() {
+	if t.Direction != nil || t.SourceDataStorageType == nil || t.DestinationDataStorageType == nil {
+		return
+	}
+	src, dst := *t.SourceDataStorageType, *t.DestinationDataStorageType
+	in, out := StageIn, StageOut
+	relay, inPlace := StrategyRelay, StrategyInPlace
+	sameSide := ptrValue(t.SourceDataStorageID) == ptrValue(t.DestinationDataStorageID) &&
+		ptrValue(t.SourcePath) == ptrValue(t.DestinationPath)
+	switch {
+	// Only a same-path HPC-to-HPC task is in place; others stage an earlier run's output in.
+	case src == data.DataStorageTypeHPC && dst == data.DataStorageTypeHPC && sameSide:
+		t.Direction, t.Strategy = &out, &inPlace
+		t.ComputePath, t.StoragePath = t.SourcePath, t.SourcePath
+	// Neither side is the work area: a copy between two storages, with no direction.
+	case src != data.DataStorageTypeHPC && dst != data.DataStorageTypeHPC:
+		t.Strategy = &relay
+	case dst == data.DataStorageTypeHPC:
+		t.Direction, t.Strategy = &in, &relay
+		t.StoragePath, t.ComputePath = t.SourcePath, t.DestinationPath
+		// An HPC source is a cluster config, which the executor reads from the old columns.
+		if src != data.DataStorageTypeHPC {
+			t.DataStorageID = t.SourceDataStorageID
+		}
+	default:
+		t.Direction, t.Strategy = &out, &relay
+		t.DataStorageID, t.StoragePath, t.ComputePath = t.DestinationDataStorageID, t.DestinationPath, t.SourcePath
+	}
+}
+
+// Sides returns the six source/destination columns, to tell whether an edit changed them.
+func (t *DataStagingTask) Sides() [6]string {
+	typ := func(p *data.DataStorageType) string {
+		if p == nil {
+			return ""
+		}
+		return string(*p)
+	}
+	return [6]string{ptrValue(t.SourceDataStorageID), typ(t.SourceDataStorageType), ptrValue(t.SourcePath),
+		ptrValue(t.DestinationDataStorageID), typ(t.DestinationDataStorageType), ptrValue(t.DestinationPath)}
+}
+
+// Reshape re-derives the staging fields from edited source/destination columns.
+func (t *DataStagingTask) Reshape() {
+	planned := t.Strategy
+	t.Direction, t.Strategy, t.DataStorageID, t.StoragePath, t.ComputePath, t.StorageURI = nil, nil, nil, nil, nil, nil
+	t.LegacyShape()
+	if planned != nil && t.Strategy != nil && *planned != StrategyInPlace && *t.Strategy != StrategyInPlace {
+		t.Strategy = planned
+	}
+}
+
+// ProductMoved reports a product re-pointed away from where this task stages it.
+func (t *DataStagingTask) ProductMoved(product *data.DataProduct) bool {
+	if t.StoragePath == nil {
+		return false
+	}
+	var at *string
+	if t.DataStorageID != nil {
+		at = product.DataStorageID
+		if product.DataStorageType == data.DataStorageTypeHPC {
+			at = nil
+		}
+		if at == nil || *at != *t.DataStorageID {
+			return true
+		}
+	} else {
+		config := t.clusterSide()
+		if config == nil {
+			return true
+		}
+		if at = product.InPlaceConfigID(); at == nil || *at != *config {
+			return true
+		}
+	}
+	return product.Path == nil || strings.TrimSuffix(*product.Path, "/") != strings.TrimSuffix(*t.StoragePath, "/")
+}
+
+// clusterSide names the cluster config a task's product side is on, from the previous-release columns.
+func (t *DataStagingTask) clusterSide() *string {
+	id, typ := t.DestinationDataStorageID, t.DestinationDataStorageType
+	if t.Direction != nil && *t.Direction == StageIn {
+		id, typ = t.SourceDataStorageID, t.SourceDataStorageType
+	}
+	if typ == nil || *typ != data.DataStorageTypeHPC {
+		return nil
+	}
+	return id
+}
+
+// StorageToStorage reports a task copying between two data storages, without the work area.
+func (t *DataStagingTask) StorageToStorage() bool {
+	return t.Direction == nil && t.SourceDataStorageType != nil && t.DestinationDataStorageType != nil &&
+		*t.SourceDataStorageType != data.DataStorageTypeHPC && *t.DestinationDataStorageType != data.DataStorageTypeHPC
+}
+
+func ptrValue(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// DataStagingObject records one object of a staging task whose transfer was verified. A
+// retry skips objects recorded here that the destination listing still shows unchanged.
+type DataStagingObject struct {
+	TaskID string           `gorm:"column:task_id;primaryKey;type:varchar(36)" json:"taskId"`
+	Task   *DataStagingTask `gorm:"foreignKey:TaskID;references:ID;constraint:OnDelete:CASCADE,OnUpdate:CASCADE" json:"-"`
+	Path   string           `gorm:"column:path;primaryKey;type:text" json:"path"`
+
+	SizeBytes   int64   `gorm:"column:size_bytes;not null" json:"sizeBytes"`
+	SHA256      *string `gorm:"column:sha256;type:varchar(64)" json:"sha256,omitempty"`
+	CRC32C      *string `gorm:"column:crc32c;type:varchar(16)" json:"crc32c,omitempty"`
+	Revision    *string `gorm:"column:revision;type:varchar(255)" json:"revision,omitempty"`
+	CompletedAt int64   `gorm:"column:completed_at;not null" json:"completedAt"`
+	// Verification is what this object's transfer proved; empty on rows written before it was kept.
+	Verification *string `gorm:"column:verification;type:varchar(32)" json:"verification,omitempty"`
+}
+
+// TableName returns the table backing DataStagingObject.
+func (DataStagingObject) TableName() string { return "data_staging_objects" }
 
 type JobSubmissionTask struct {
 	ID string `gorm:"column:task_id;primaryKey;type:varchar(36)" json:"taskId"`

@@ -101,6 +101,35 @@ compose database.
 | `AIRAVATA_CORS_ALLOWED_ORIGINS` | `*` | Comma-separated allowed origins. The server echoes the caller's origin rather than sending `*`, because every authenticated call carries an `Authorization` header and browsers reject the wildcard for credentialed requests. |
 | `AIRAVATA_PUBLIC_URL` | `http://localhost:<SERVER_PORT>` | Where compute nodes reach this server. A job running [Linkspan](https://github.com/cyber-shuttle/linkspan) links back to its `ws(s)` form so the dashboard can open the job's Jupyter Server ([docs/notebooks.md](docs/notebooks.md)). Set it to the public `https://` URL in production. |
 
+### Data transfers
+
+How data moves between storages and a run's work directory. A relay streams through the
+server; nothing is staged to disk except an upload of unknown size (see the spool settings).
+SSH hosts (SCP storages and cluster head nodes) need GNU findutils (`find -printf`), `sort -z`
+and `awk` for browsing and directory staging; see [Data storage](docs/data-product.md#data-storage).
+
+| Variable | Default | Description |
+|---|---|---|
+| `AIRAVATA_TRANSFER_STRATEGIES` | *(all)* | Comma-separated strategies the planner may choose: `RELAY` and `IN_PLACE` (`SERVER_COPY`, `DIRECT` and `MOUNT` are accepted but not chosen in this release). Leaving out `IN_PLACE` refuses every launch with a `TRACK_IN_PLACE` output (`409`); leaving out `RELAY` refuses every launch that stages anything. |
+| `AIRAVATA_TRANSFER_READBACK` | `false` | Re-read and hash an object after writing it when the destination can prove nothing better. Doubles the read traffic. |
+| `AIRAVATA_TRANSFER_REQUIRE_CHECKSUM` | `false` | Fail a transfer the destination verified only by size or by parts. Only a checksum the destination itself returns counts: the one an S3 server checked and kept on the write, a SHA-256 computed on an SSH host, or the read-back above. An S3-compatible server that keeps no checksums verifies by size only, so with this set every transfer to it fails unless read back; so does an upload from `AIRAVATA_S3_MULTIPART_THRESHOLD_BYTES` up through `PUT /content` to a server that refuses full-object checksums, where it goes up in parts checked one by one. |
+| `AIRAVATA_RELAY_MAX_BYTES` | `0` (unlimited) | Largest amount one relay (a staging task or an upload) may carry. |
+| `AIRAVATA_RELAY_MAX_TRANSFERS` | `8` | Relay staging tasks running at once per worker; more wait. |
+| `AIRAVATA_RELAY_MAX_STREAMS` | `32` | Object and part streams running at once per worker, across all relays. Whatever this is, writes to S3 buffer in memory within `AIRAVATA_S3_WRITE_BUFFER_BYTES` per worker. |
+| `AIRAVATA_S3_WRITE_BUFFER_BYTES` | `536870912` (512 MiB) | Memory a worker's writes to S3 (parts, streams and uploads) may buffer at once; at least the multipart threshold plus one part, since a stream below the threshold holds all of it. A write waits for room one part at a time: a part counts its size, and a stream takes `AIRAVATA_S3_PART_BYTES` per part as its data arrives (a large object of known size may need larger parts) and gives each back once that part is sent. A part larger than the budget, which only an object over about 4.9 TiB needs (at most 525 MiB), waits for the whole budget and holds its own size. A stream or part opens its source only once it has budget for its first part. |
+| `AIRAVATA_S3_MULTIPART_THRESHOLD_BYTES` | `67108864` (64 MiB) | Size from which an upload to S3 goes up in parts rather than one `PUT`; 5 MiB to 5 GiB. Like the AWS CLI's `multipart_threshold`. Also decides whether an upload plan is a single PUT. |
+| `AIRAVATA_S3_PART_BYTES` | `8388608` (8 MiB) | Size of each part of an upload to S3, raised for an object that would need more than 10,000 parts; 5 MiB to 5 GiB. Like the AWS CLI's `multipart_chunksize`. Content of unknown length can't be raised, so it can be at most 10,000 parts of this size (about 78 GiB at 8 MiB). |
+| `AIRAVATA_S3_PART_CONCURRENCY` | `5` | Parts one upload stream sends to S3 at once; 1 to 64. Like the AWS CLI's `max_concurrent_requests`. All of them share `AIRAVATA_S3_WRITE_BUFFER_BYTES`. |
+| `AIRAVATA_RELAY_MAX_BYTES_PER_SECOND` | `0` (unlimited) | Relay bandwidth cap per worker. |
+| `AIRAVATA_RELAY_SPOOL_DIR` | the OS temp directory | Where an upload of unknown size is buffered when the destination needs the size first (SCP). Up to 8 MiB is held in memory. |
+| `AIRAVATA_RELAY_SPOOL_MAX_BYTES` | `5368709120` (5 GiB) | Largest object that may be spooled; a larger one fails with `413`. |
+| `AIRAVATA_UPLOAD_MAX_BYTES` | `5368709120` (5 GiB) | Largest upload through `PUT /data-products/{id}/content`; a larger one fails with `413`. `0` is unlimited. Raising it past about 78 GiB only helps clients that send a raw body with `Content-Length` (the dashboard does): content of unknown length (a multipart form, or a chunked body) goes to S3 in 8 MiB parts, at most 10,000 of them. Staging and direct (signed URL) uploads are not affected; the dashboard uploads directly to an S3 storage with an access key when the bucket's CORS rules allow its origin to `PUT` and expose `ETag`, and relays otherwise. |
+
+Give every S3 bucket Airavata writes to a lifecycle rule that aborts incomplete multipart
+uploads ([docs/data-product.md](docs/data-product.md#s3-storage)). Airavata aborts the uploads
+it starts when a transfer fails, but a worker that stops mid-transfer, or a client that
+abandons an upload plan, leaves one behind, and the bucket keeps (and bills) its parts.
+
 ### Database
 
 | Variable | Default | Description |
@@ -250,6 +279,13 @@ than a rollback script.
 Each migration runs inside a transaction, and PostgreSQL rolls back DDL, so a file that
 fails partway through leaves the schema untouched and can simply be fixed and re-run.
 
+**Running the previous release on a migrated database.** Migration `0023` adds
+constraints the previous release does not know about, so a few of its requests fail with
+`500` instead of a `4xx`: re-pointing a data product tracked in place (`HPC`) to a storage
+breaks `chk_data_products_compute_config`, and deleting a cluster config that still has
+in-place products breaks `fk_data_products_compute_config`. The constraints stay. Before
+rolling back, delete or re-point those products with this release, or expect those `500`s.
+
 To exercise the two schema paths against a real server:
 
 ```bash
@@ -266,11 +302,16 @@ The S3 driver has the same arrangement against an S3-compatible server:
 ```bash
 docker compose -f dev-tools/compose/compose.yml --profile s3 up -d s3
 AIRAVATA_TEST_S3_ENDPOINT=http://localhost:17070 AIRAVATA_TEST_S3_ACCESS_KEY=airavata \
-  AIRAVATA_TEST_S3_SECRET_KEY=airavata-s3-secret go test ./internal/storage/objectstore/ -run S3
+  AIRAVATA_TEST_S3_SECRET_KEY=airavata-s3-secret go test ./internal/storage/objectstore/ ./internal/server/ -run S3
 ```
 
 Set `AIRAVATA_TEST_S3_CA_FILE` to a PEM file as well to run them against a server over
-HTTPS with a private CA (the CI job does both).
+HTTPS with a private CA (the CI job does both); the tests then register storages with that
+`caBundle`.
+
+The same server works for trying S3 storages locally: register an `AWS_ACCESS_KEY`
+credential with those keys and a storage with `"endpoint": "http://localhost:17070",
+"forcePathStyle": true` (create the bucket first with any S3 client).
 
 ---
 
@@ -360,6 +401,12 @@ Beyond those:
   with it.
 - **Unfiltered listings** of cluster configs, data storages, processes and users require
   `ADMIN`, because they expose who holds access to what.
+- **A non-SSH data storage's `config` and credential** (an S3 bucket's endpoint, prefix or
+  access key) can be changed by its owner only, admins included: a `WRITE` grantee or an
+  admin may rename it, nothing else.
+- **Writing a data product's bytes** (upload, upload plan, a run's stage-out) needs `WRITE`
+  on the product and, from the caller or the product's owner, `WRITE` on its storage. A
+  `READ` grantee of a storage can register products there to read them, not write them.
 
 A request with no token to a guarded endpoint returns `401`, while an authenticated
 caller lacking the required role returns `403`.
@@ -477,6 +524,7 @@ directory: `AIRAVATA_LANDING_DIR=dev-tools/cybershuttle-landing`.
 | `404 No user record found for authenticated principal` | The caller has no `users` row. CILogon users get one on their first request. The `root` row is created automatically on startup. |
 | `403 Your account is suspended` | The caller's account hasn't been activated. Activate it on the dashboard's Users page. |
 | `409 SSH credential <id> is still presented by N record(s)` | A credential cannot be deleted while a cluster config or a data storage still presents it. Repoint or delete those first. |
+| `409 Data product <id> is staged by N task(s) of a run that has not finished`, or `409 Data storage <id> is used by N staging task(s) of a run that has not finished` | A product or storage a live run (`SUBMITTED` or `RUNNING`) stages cannot be deleted. Wait for the run to finish (`COMPLETED` or `FAILED`); without the email monitor a submitted run never reaches `COMPLETED`. |
 | `409 Template has deployments` | A template cannot be deleted while deployments reference it. Delete the deployments first. |
 
 ---

@@ -27,14 +27,12 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/apache/airavata/internal/httpx"
 
 	"github.com/apache/airavata/api/data/service"
 )
-
-// 5 GB
-var MaxUploadBytes int64 = 5 << 30
 
 type DataTransferController struct {
 	svc *service.DataTransferService
@@ -49,6 +47,7 @@ func (h *DataTransferController) Register(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET "+base, h.download)
 	mux.HandleFunc("PUT "+base, h.upload)
+
 }
 
 func (h *DataTransferController) download(w http.ResponseWriter, r *http.Request) {
@@ -70,14 +69,15 @@ func (h *DataTransferController) download(w http.ResponseWriter, r *http.Request
 }
 
 func (h *DataTransferController) upload(w http.ResponseWriter, r *http.Request) {
-	body, err := uploadBody(w, r)
+	body, size, err := uploadBody(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	defer body.Close()
+	body = idleReads(w, body, uploadIdleTimeout)
 
-	out, err := h.svc.Upload(r.Context(), r.PathValue("dataProductId"), body)
+	out, err := h.svc.Upload(r.Context(), r.PathValue("dataProductId"), body, size)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -85,32 +85,56 @@ func (h *DataTransferController) upload(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-func uploadBody(w http.ResponseWriter, r *http.Request) (io.ReadCloser, error) {
+// uploadBody returns the content and its length: the request's for a raw body, unknown
+// (-1) for a multipart part.
+func uploadBody(r *http.Request) (io.ReadCloser, int64, error) {
 	if r.Body == nil {
-		return nil, httpx.BadRequest("Request body is required")
+		return nil, 0, httpx.BadRequest("Request body is required")
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, MaxUploadBytes)
-
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" {
-		return r.Body, nil
+		return r.Body, r.ContentLength, nil
 	}
 
 	parts, err := r.MultipartReader()
 	if err != nil {
-		return nil, httpx.BadRequest("Malformed multipart body: %v", err)
+		return nil, 0, httpx.BadRequest("Malformed multipart body: %v", err)
 	}
 	for {
 		part, err := parts.NextPart()
 		if errors.Is(err, io.EOF) {
-			return nil, httpx.BadRequest(`Multipart upload must carry the content in a part named "file"`)
+			return nil, 0, httpx.BadRequest(`Multipart upload must carry the content in a part named "file"`)
 		}
 		if err != nil {
-			return nil, httpx.BadRequest("Malformed multipart body: %v", err)
+			return nil, 0, httpx.BadRequest("Malformed multipart body: %v", err)
 		}
 		if part.FormName() == "file" {
-			return part, nil
+			return part, -1, nil
 		}
 		part.Close()
 	}
+}
+
+// uploadIdleTimeout ends an upload whose client sends nothing for this long, so a stalled
+// client cannot hold storage write buffers.
+const uploadIdleTimeout = 2 * time.Minute
+
+// idleReads fails a read that waits longer than idle, and lifts the deadline once body ends.
+func idleReads(w http.ResponseWriter, body io.ReadCloser, idle time.Duration) io.ReadCloser {
+	return &idleBody{ReadCloser: body, rc: http.NewResponseController(w), idle: idle}
+}
+
+type idleBody struct {
+	io.ReadCloser
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	b.rc.SetReadDeadline(time.Now().Add(b.idle))
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
 }

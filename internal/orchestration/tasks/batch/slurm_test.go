@@ -101,7 +101,7 @@ func TestBuildSlurmScript(t *testing.T) {
 		MailUser: "airavata@example.com",
 	}
 
-	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "")
+	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "", nil)
 	if err != nil {
 		t.Fatalf("buildSlurmScript: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestBuildSlurmScriptFallsBackToDeploymentConfig(t *testing.T) {
 		MailUser: "airavata@example.com",
 	}
 
-	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "")
+	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "", nil)
 	if err != nil {
 		t.Fatalf("buildSlurmScript: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestBuildSlurmScriptHonoursBaseWorkDir(t *testing.T) {
 		MailUser: "airavata@example.com",
 	}
 
-	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "")
+	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "", nil)
 	if err != nil {
 		t.Fatalf("buildSlurmScript: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestBuildSlurmScriptDoesNotReexpandInputValues(t *testing.T) {
 		MailUser: "airavata@example.com",
 	}
 
-	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "")
+	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "", nil)
 	if err != nil {
 		t.Fatalf("buildSlurmScript: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestBuildSlurmScriptRejectsLineBreaks(t *testing.T) {
 		MailUser: "airavata@example.com",
 	}
 
-	if _, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, ""); err == nil {
+	if _, err := buildSlurmScript(process, deployment, template, clusterConfig, &cfg, nil, "", nil); err == nil {
 		t.Fatal("expected a work dir spanning lines to be refused")
 	}
 }
@@ -280,7 +280,7 @@ func TestBuildSlurmScriptSourcesTheLinkEnvFile(t *testing.T) {
 	}
 
 	script, err := buildSlurmScript(process, deployment, template, clusterConfig,
-		&execution.GlobalJobConfigs{}, issued, "/scratch/airavata/proc-1/.airavata-link.env")
+		&execution.GlobalJobConfigs{}, issued, "/scratch/airavata/proc-1/.airavata-link.env", nil)
 	if err != nil {
 		t.Fatalf("buildSlurmScript: %v", err)
 	}
@@ -303,11 +303,41 @@ func TestBuildSlurmScriptQOS(t *testing.T) {
 	qos := "high"
 	process.BatchProcess.BatchJobConfig.QOS = &qos
 
-	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &execution.GlobalJobConfigs{}, nil, "")
+	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &execution.GlobalJobConfigs{}, nil, "", nil)
 	if err != nil {
 		t.Fatalf("buildSlurmScript: %v", err)
 	}
 	if !strings.Contains(script, "#SBATCH --qos=high\n") {
 		t.Errorf("script is missing the qos directive\n---\n%s", script)
+	}
+}
+
+// A data input renders where launch staged it, as its staging tasks record — not as a
+// path built from the product id (E-10). A FILE_LIST keeps its mapping's order.
+func TestDataInputsRenderWhereTheyWereStaged(t *testing.T) {
+	process, deployment, template, clusterConfig := scriptFixture()
+	process.BatchProcess.InputMappings[0].TemplateInputMappingID = "m-file"
+	process.BatchProcess.InputMappings[2].TemplateInputMappingID = "m-list"
+	process.BatchProcess.InputMappings[2].Value = ptr(`{"values": ["p2", "p1", "p2"]}`)
+
+	in := model.StageIn
+	task := func(mapping, product, computePath string) model.DataStagingTask {
+		return model.DataStagingTask{MappingID: &mapping, DataProductID: &product, ComputePath: &computePath, Direction: &in}
+	}
+	staged := stagedByMapping([]model.DataStagingTask{
+		task("m-file", "data-product-9", "/scratch/airavata/proc-1/reads"),
+		task("m-list", "p1", "/scratch/airavata/proc-1/files/1-a.txt"),
+		task("m-list", "p2", "/scratch/airavata/proc-1/files/0-b.txt"),
+		task("m-list", "p2", "/scratch/airavata/proc-1/files/2-b.txt"),
+	})
+
+	script, err := buildSlurmScript(process, deployment, template, clusterConfig, &execution.GlobalJobConfigs{}, nil, "", staged)
+	if err != nil {
+		t.Fatalf("buildSlurmScript: %v", err)
+	}
+	want := "run_fold --in /scratch/airavata/proc-1/reads --iterations 300 " +
+		"--files /scratch/airavata/proc-1/files/0-b.txt /scratch/airavata/proc-1/files/1-a.txt /scratch/airavata/proc-1/files/2-b.txt"
+	if !strings.Contains(script, want) {
+		t.Errorf("script is missing %q\n---\n%s", want, script)
 	}
 }

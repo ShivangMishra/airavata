@@ -91,7 +91,7 @@ Every output is data. An application's result is always something it writes to d
 
 After the job finishes, Airavata copies each mapped output from the work directory to its data product's path.
 
-Because an output's name is its file or directory name, the output name is part of the contract between Airavata and the program. A program that writes `confidence_scores.json` needs an output named `confidence_scores.json`, or a run section that passes `{{ outputs.confidenceScores }}` to the program as its output path, as shown [below](#the-run-section).
+Because an output's name is its file or directory name, the output name is part of the contract between Airavata and the program. A program that writes `confidence_scores.json` needs an output named `confidence_scores.json`, or a run section that passes `{{ outputs.confidenceScores }}` to the program as its output path, as shown [below](#the-run-section). A data input or output name may contain `/` to place it in a subdirectory of the run's work directory (`results/scores.json`); a name that is absolute, ends in `/`, or has an empty, `.` or `..` segment makes the launch fail with `409`.
 
 ### Value encoding
 

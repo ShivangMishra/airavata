@@ -10,7 +10,7 @@ Before reporting, read the security model below. It says what Airavata does and 
 
 This section describes the assumptions Airavata makes and the guarantees it gives. It is an input to your own threat model for a deployment, not a replacement for one.
 
-Airavata is a multi-user service. Users register compute (Slurm clusters) and storage (SCP hosts), describe applications, and run jobs. The server is a Go HTTP API with a PostgreSQL database and a web dashboard. It reaches remote hosts over SSH.
+Airavata is a multi-user service. Users register compute (Slurm clusters) and storage (SCP hosts and S3 buckets), describe applications, and run jobs. The server is a Go HTTP API with a PostgreSQL database and a web dashboard. It reaches remote hosts over SSH.
 
 ### Deployment assumptions
 
@@ -62,33 +62,36 @@ An SSH credential or a generic credential **cannot be shared and cannot be read 
 
 Airavata lets people use each other's data without ever handing them the credentials needed to reach it. This is a core part of the security model.
 
-**How data is described.** A *data product* records where a file or directory is: a path on a *data storage*. A data storage records a host, a port, a login user and a reference to an *SSH credential*. Chains look like this:
+**How data is described.** A *data product* records where a file or directory is: a path on a *data storage*. A data storage records its kind and connection settings: for an SCP storage a host, a port, a login user and a reference to an *SSH credential*; for other kinds a reference to a generic *credential* (whose secret is write-only, like an SSH key's) or none for a public store. Only the owner, not an admin, can change where a non-SSH storage points or which credential it presents. Chains look like this:
 
 ```
 SSH credential  ◀──  Data storage  ◀──  Data product  ◀──  Application run input / output
 (owner's secret)     (host, login)      (path)              (named by id, never by path)
 ```
 
-A data product names no credential. The credential is reached only through its storage, and only by the server.
+A data product names no credential. The credential is reached only through its storage, and only by the server. For an object store the server presents only the storage's registered credential, or none for a public bucket; it never uses its own cloud identity (environment, shared config files, instance or pod roles).
 
-**How sharing works.** The owner of a data product (or storage, virtual data directory, or Slurm cluster config) grants `READ` or `WRITE` to a user or a group. `WRITE` implies `READ`. Neither permission includes deleting the record or reading and changing its share list, which stay with the owner. Grants can be widened, narrowed or revoked, and revocation takes effect immediately.
+**How sharing works.** The owner of a data product (or storage, virtual data directory, or Slurm cluster config) grants `READ` or `WRITE` to a user or a group. `WRITE` implies `READ`. Neither permission includes deleting the record or reading and changing its share list, which stay with the owner. Grants can be widened, narrowed or revoked, and revocation takes effect immediately for every request to Airavata.
 
 **How a grantee uses shared data.**
 
 1. The grantee is shown the data product (name, description, path, and their permission). They are never shown the storage's credential, only a public summary.
-2. When they download the product, upload to it (with `WRITE`), or map it as an input or output of an application run, Airavata performs the transfer **itself**, authenticating to the storage host with the credential the storage owner registered.
+2. When they download the product, upload to it (with `WRITE`), or map it as an input (with `READ`) or an output (with `WRITE`, checked again when the run is retried) of an application run, Airavata performs the transfer **itself**, authenticating to the storage host with the credential the storage owner registered.
 3. The private key, passphrase and password are read inside the server to open that connection. They are not sent to the grantee and are not part of any API response or audit event.
-4. The grantee needs no standing on the storage and no access to the host. The share on the product is the only thing checked. Sharing a storage is a separate, broader act that exposes every dataset on that host. Sharing one product exposes exactly that product.
+4. A product tracked in place (storage type `HPC`) has no storage: it is a file in a run's directory on a cluster, and the server reaches it by logging in as that product's cluster config, with the config owner's SSH credential. Sharing such a product lets the grantee read it (`READ`) or overwrite it (`WRITE`) through the config owner's cluster account, for that one file only, without any share on the cluster config.
+5. The grantee needs no standing on the storage and no access to the host. To read, the share on the product is the only thing checked. To write a product's bytes, the product's owner (or the caller) must also hold `WRITE` on its storage, so a user with only `READ` on a storage cannot write to it through a product they register there, or through anyone they share that product with. Sharing a storage is a separate, broader act that exposes every dataset on that host. Sharing one product exposes exactly that product.
 
 The result is that access is **transparent but not transferable**. A grantee gets the data and can do what the share allows, but cannot reuse the credential elsewhere, cannot connect to the host directly using Airavata's key, and cannot keep access after the share is revoked. To end access, the owner removes the grant, and the user loses the data immediately, with nothing to rotate.
 
 **What the guarantee covers, and what it does not.**
 
 - Covered: a grantee cannot obtain the credential through Airavata's API, audit log or listings. Read models for credentials have no field for secret material.
-- Covered: a grantee cannot touch data outside the product they were granted. The remote path always comes from the product's registered `path`, never from an uploaded file's name or a request parameter.
+- Covered: a grantee cannot touch data outside the product they were granted. The remote path always comes from the product's registered `path`, never from an uploaded file's name or a request parameter. The exception is a staging task created through the API, which names a storage and a path directly. It needs a share on the storage itself (`READ` to stage from it, `WRITE` to stage to it), and its cluster side must be its own run's cluster config.
 - Not covered: a grantee with `READ` can copy the data itself. Once they have downloaded or staged it, Airavata cannot take it back. Share data only with people you trust to hold it.
 - Not covered: the same applies to jobs. A job run by a grantee executes with that grantee's code. If a shared data product is mapped as a job input, the job can read it. Anything the job does with it, such as writing it elsewhere, is outside Airavata's control.
+- Not covered: revoking a share does not stop a run already launched with it. Access is checked when a run is launched, and the run then stages the products it was launched with: a revoked `READ` on an input does not stop that run's stage-in, and a revoked `WRITE` on an output does not stop its stage-out. A retry checks `WRITE` again on every output it may still write, but not the inputs. Airavata has no API to cancel a run, so such a run can only be stopped on the cluster (for example with `scancel`).
 - Not covered: the storage owner is trusted to keep the credential's access on the host narrow. The credential can reach whatever its login user can reach on that host. Register storages with accounts limited to the data you intend to share.
+- Not covered: an SCP storage's `rootPath` confines paths lexically, not through symbolic links. Airavata follows links when it reads, lists and stages, as `scp` does, so a link under `rootPath`, or inside a shared directory product, gives access to whatever it points to that the login user can read. Keep links you do not mean to share out of shared trees; the login user's permissions are the boundary.
 
 The same principle applies to Slurm cluster configs: sharing one lets others submit jobs under the owner's credential and allocation, without the credential being exposed.
 
@@ -100,7 +103,7 @@ These answer questions that often come up in reports:
 - **Grantees cannot see who else has access.** The share list is owner-only.
 - **A grantee with `READ` access to data can copy it.** See above.
 - **Users can register arbitrary hosts and run arbitrary commands on them** (for example, an application's run section). Airavata does not sandbox what a user's job does on a cluster they have access to. Cluster-side isolation is the cluster's responsibility.
-- **Cluster and storage hosts are reachable from the server.** A user can point a storage or cluster at any host and port the server can reach, which includes internal addresses. If that is a concern for your network, restrict the server's egress.
+- **Cluster and storage hosts are reachable from the server.** A user can point a storage or cluster, including an S3 storage's `endpoint`, at any host and port the server can reach, which includes internal addresses. Airavata does not follow redirects from an S3 endpoint. If that is a concern for your network, restrict the server's egress.
 - **The `root` account is powerful by design** and is an operator tool, not a user account.
 - **Version and username information.** The API does not try to hide its version, and user ids (such as `cilogon:12345`) are visible to administrators and to people who share records with each other. Airavata does not treat user id enumeration by signed-in users as a vulnerability.
 - **Brute-force protection is the identity provider's and the operator's job.** Airavata does not manage passwords for users. Rate limiting at the proxy is the operator's responsibility.
@@ -112,7 +115,7 @@ Report any case where:
 
 - one user can read, change or delete another user's records without ownership, a share, or an admin permission;
 - an SSH private key, passphrase, password, or service account token can be obtained through the API, dashboard, logs or audit events by anyone other than the person who supplied it;
-- a share continues to grant access after it is revoked, its group membership is inactive, or its record is deleted;
+- a share continues to grant access after it is revoked, its group membership is inactive, or its record is deleted (beyond the launched-run exception above);
 - a grantee can reach data beyond the product or subtree they were granted;
 - an unauthenticated caller can reach an authenticated endpoint, or a token confers more than its holder's database roles and grants;
 - a service account can gain a permission it should never hold.

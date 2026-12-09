@@ -10,10 +10,14 @@ Four kinds of record, each reached under its own collection:
 
 | Resource | `resourceType` | Shares live under |
 |---|---|---|
-| [SCP data storage](api.md#scp-data-storages) | `SCP_DATA_STORAGE` | `/api/v1/scp-data-storages/{dataStorageId}/shares` |
+| [Data storage](api.md#data-storages), any kind | `SCP_DATA_STORAGE` (the next release writes `DATA_STORAGE`; both are read) | `/api/v1/data-storages/{dataStorageId}/shares`, or the deprecated `/api/v1/scp-data-storages/{dataStorageId}/shares` |
 | [Data product](api.md#data-products) | `DATA_PRODUCT` | `/api/v1/data-products/{dataProductId}/shares` |
 | Virtual data directory | `VIRTUAL_DATA_DIRECTORY` | `/api/v1/virtual-data-directories/{virtualDataDirectoryId}/shares` |
 | [Slurm cluster config](api.md#slurm-cluster-configs) | `SLURM_CLUSTER_CONFIG` | `/api/v1/slurm-cluster-configs/{slurmClusterConfigId}/shares` |
+
+`READ` on a data storage lets the grantee register products on it and read them. Writing a product's bytes (uploading, or a run staging out to it) also needs the caller or the product's owner to hold `WRITE` on the storage, so `READ` on a storage never turns into a write through a product. A product its storage's owner shares for `WRITE` stays writable by the grantee with no share on the storage.
+
+A data product tracked in place (`dataStorageType: HPC`, an output registered where a run wrote it) sits in the run's directory on the cluster and is reached by logging in as its cluster config. Sharing it lets the grantee read or, with `WRITE`, overwrite that one file through the config owner's cluster login, without a share on the config itself.
 
 [SSH credentials](api.md#ssh-credentials) are deliberately **not** shareable. A credential *is* the secret material rather than something reached with it, so lending it out is what sharing a cluster config or a data storage is *for* — the credential stays with its owner while other people submit and stage under it.
 
@@ -38,7 +42,7 @@ Two things stay with the owner and cannot be reached through any share:
 - **Deleting the record.**
 - **Reading or changing its share list.** The list names who holds the record, which is more than a grantee needs to know — so a grantee gets `403` even on `GET .../shares`.
 
-Platform admins (`ADMIN`, `SUPER_ADMIN`) are treated as owners throughout.
+Platform admins (`ADMIN`, `SUPER_ADMIN`) are treated as owners throughout, with one exception: on a data storage of a kind other than SCP (an S3 bucket, say), changing its `config` or the credential it presents is the owner's alone. A `WRITE` grantee or an admin may rename such a storage but not point the owner's credential somewhere else. On an SCP storage, whose SSH key a `WRITE` grantee may already swap, a grantee may change everything, as before.
 
 ### How access is resolved
 
@@ -136,7 +140,7 @@ GET /api/v1/{collection}/{resourceId}/shares
 Returns both kinds of grant together, in no guaranteed order:
 
 ```bash
-curl -s localhost:9095/api/v1/scp-data-storages/"$DATA_STORAGE_ID"/shares \
+curl -s localhost:9095/api/v1/data-storages/"$DATA_STORAGE_ID"/shares \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -191,7 +195,7 @@ curl -s -X DELETE localhost:9095/api/v1/data-products/"$DATA_PRODUCT_ID"/shares/
   -H "Authorization: Bearer $TOKEN"
 ```
 
-Returns `204 No Content`. Access ends immediately.
+Returns `204 No Content`. Access ends immediately, with one exception: a run already launched with the share keeps staging the products it was launched with (a retry checks `WRITE` on its outputs again, not its inputs).
 
 ### Find what has been shared with you
 

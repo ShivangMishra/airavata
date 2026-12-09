@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	computemodel "github.com/apache/airavata/api/compute/model"
 	iammodel "github.com/apache/airavata/api/iam/model"
 )
 
@@ -67,7 +68,19 @@ type DataProduct struct {
 	DataStorageID   *string         `gorm:"column:data_storage_id;type:varchar(36);index" json:"dataStorageId,omitempty"`
 	DataStorageType DataStorageType `gorm:"column:data_storage_type;type:varchar(32)" json:"dataStorageType,omitempty"`
 
+	// ComputeConfigID is an HPC product's cluster config; DataStorageID repeats it until N+1.
+	ComputeConfigID *string                          `gorm:"column:compute_config_id;type:varchar(36);index;check:chk_data_products_compute_config,compute_config_id IS NULL OR (data_storage_type = 'HPC' AND data_storage_id = compute_config_id)" json:"computeConfigId,omitempty"`
+	ComputeConfig   *computemodel.SlurmClusterConfig `gorm:"foreignKey:ComputeConfigID;references:ID;constraint:OnDelete:RESTRICT,OnUpdate:CASCADE" json:"-"`
+
 	CreatedAt int64 `gorm:"column:created_at;not null" json:"createdAt"`
+
+	// What the server last verified about the content: filled by upload, stage-out and
+	// product verification. Checksum is "sha256:<hex>" or "crc32c:<base64>", or for a
+	// directory the SHA-256 manifest digest of its objects.
+	SizeBytes  *int64  `gorm:"column:size_bytes" json:"sizeBytes,omitempty"`
+	Checksum   *string `gorm:"column:checksum;type:varchar(128)" json:"checksum,omitempty"`
+	VersionID  *string `gorm:"column:version_id;type:varchar(255)" json:"versionId,omitempty"`
+	VerifiedAt *int64  `gorm:"column:verified_at" json:"verifiedAt,omitempty"`
 }
 
 // TableName returns the table backing DataProduct.
@@ -83,6 +96,18 @@ func (p *DataProduct) BeforeCreate(*gorm.DB) error {
 
 // OwnedBy reports whether userID owns this product. A product with no owner is owned
 // by nobody, so it must not match the empty principal name.
+
 func (p *DataProduct) OwnedBy(userID string) bool {
 	return p.OwnerID != nil && *p.OwnerID == userID
+}
+
+// InPlaceConfigID is an HPC product's cluster config, read from DataStorageID on older rows.
+func (p *DataProduct) InPlaceConfigID() *string {
+	if p.DataStorageType != DataStorageTypeHPC {
+		return nil
+	}
+	if p.ComputeConfigID != nil {
+		return p.ComputeConfigID
+	}
+	return p.DataStorageID
 }

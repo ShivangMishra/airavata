@@ -56,6 +56,8 @@ func TestForeignKeyDirections(t *testing.T) {
 		{"slurm_cluster_configs", "user_id", "users", "user_id"},
 		{"scp_data_storages", "ssh_credential_id", "ssh_credentials", "ssh_credential_id"},
 		{"scp_data_storages", "user_id", "users", "user_id"},
+		{"scp_data_storages", "credential_id", "credentials", "credential_id"},
+		{"data_products", "compute_config_id", "slurm_cluster_configs", "slurm_cluster_config_id"},
 		{"data_products", "user_id", "users", "user_id"},
 		// resource_sharings names its resource and its principal by (type, id) and so
 		// carries no foreign key at all: a column cannot reference four resource
@@ -80,6 +82,10 @@ func TestForeignKeyDirections(t *testing.T) {
 		// The tasks name their process through a real foreign key, so a task cannot
 		// outlive the run it belongs to.
 		{"data_staging_tasks", "process_id", "processes", "process_id"},
+		// SET NULL: a staging task is history and keeps its paths and URI after either goes.
+		{"data_staging_tasks", "data_product_id", "data_products", "data_id"},
+		{"data_staging_tasks", "data_storage_id", "scp_data_storages", "data_id"},
+		{"data_staging_objects", "task_id", "data_staging_tasks", "task_id"},
 		{"job_submission_tasks", "process_id", "processes", "process_id"},
 		{"job_monitoring_tasks", "process_id", "processes", "process_id"},
 		{"interactive_command_tasks", "process_id", "processes", "process_id"},

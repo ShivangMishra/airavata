@@ -23,10 +23,12 @@ package workflows
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	workflow "github.com/cschleiden/go-workflows/workflow"
 
 	model "github.com/apache/airavata/api/process/model"
+	internalptr "github.com/apache/airavata/internal/ptr"
 )
 
 // recordingOutcome runs a workflow body between two records of it in the process's
@@ -53,8 +55,51 @@ func (w *Workflows) recordingOutcome(ctx workflow.Context, processID string,
 	}
 	// Disconnected, so the outcome is still recorded when the body ended because the
 	// workflow was cancelled.
-	w.recordStatus(workflow.NewDisconnectedContext(ctx), processID, workflowType, status)
+	// The process is failed first: a retry may start once the record says FAILED.
+	dctx := workflow.NewDisconnectedContext(ctx)
+	if err != nil {
+		w.recordProcessFailed(dctx, processID, workflowType)
+	}
+	w.recordStatus(dctx, processID, workflowType, status)
 	return err
+}
+
+// recordOptions retry an outcome record for minutes: a lost FAILED record blocks retry for good.
+var recordOptions = workflow.ActivityOptions{RetryOptions: workflow.RetryOptions{
+	MaxAttempts: 10, FirstRetryInterval: time.Second, BackoffCoefficient: 2, MaxRetryInterval: time.Minute,
+}}
+
+// recordProcessFailed marks the process FAILED; a failure to record is only logged.
+func (w *Workflows) recordProcessFailed(ctx workflow.Context, processID string, workflowType model.ProcessWorkflowType) {
+	if _, err := workflow.ExecuteActivity[any](ctx, recordOptions,
+		w.FailProcess, processID, workflowType).Get(ctx); err != nil {
+		slog.Error("Failed to record process failure", "processId", processID, "error", err)
+	}
+}
+
+// FailProcess records FAILED with a log naming only the workflow, never its error. A
+// submission that already recorded a job id leaves the process alone: its job is live.
+func (w *Workflows) FailProcess(ctx context.Context, processID string, workflowType model.ProcessWorkflowType) error {
+	if workflowType == model.ProcessWorkflowTypeBatchJobSubmission && w.jobSubmissionTasks != nil {
+		tasks, err := w.jobSubmissionTasks.FindByProcessID(ctx, processID)
+		if err != nil {
+			return err
+		}
+		for _, t := range tasks {
+			if t.JobId != nil && *t.JobId != "" {
+				slog.Warn("Submission workflow failed after its job was submitted; leaving the process as it is",
+					"processId", processID, "jobId", *t.JobId)
+				return nil
+			}
+		}
+	}
+	failed := model.ProcessStatusTypeFailed
+	return w.processStatus.Create(ctx, &model.ProcessStatus{
+		ProcessID: &processID,
+		Status:    &failed,
+		Log:       internalptr.To("The " + string(workflowType) + " workflow failed"),
+		Timestamp: internalptr.To(time.Now().UnixMilli()),
+	})
 }
 
 // recordStatus records the running workflow's status through RecordWorkflowStatus. A
@@ -64,7 +109,7 @@ func (w *Workflows) recordStatus(ctx workflow.Context, processID string,
 	workflowType model.ProcessWorkflowType, status model.ProcessWorkflowStatusType) {
 
 	workflowID := workflow.WorkflowInstance(ctx).InstanceID
-	if _, err := workflow.ExecuteActivity[any](ctx, workflow.DefaultActivityOptions,
+	if _, err := workflow.ExecuteActivity[any](ctx, recordOptions,
 		w.RecordWorkflowStatus, processID, workflowID, workflowType, status).Get(ctx); err != nil {
 		slog.Error("Failed to record process workflow", "processId", processID,
 			"workflowId", workflowID, "status", status, "error", err)

@@ -23,6 +23,7 @@ package service
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/apache/airavata/internal/httpx"
@@ -58,7 +59,7 @@ func TestWorkflowToRetry(t *testing.T) {
 		{"submission retried and failed again", []procmodel.ProcessWorkflow{run(sub, failed), run(sub, failed)}, sub},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := workflowToRetry("proc-1", tc.recorded)
+			got, err := workflowToRetry("proc-1", tc.recorded, false)
 			if tc.want == "" {
 				var he *httpx.Error
 				if !errors.As(err, &he) || he.Status != http.StatusConflict {
@@ -70,5 +71,24 @@ func TestWorkflowToRetry(t *testing.T) {
 				t.Fatalf("workflowToRetry = %q, %v; want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// A failed run whose workflow has not yet recorded FAILED is finishing, not running.
+func TestWorkflowToRetryWhileAFailureIsRecorded(t *testing.T) {
+	sub, running := procmodel.ProcessWorkflowTypeBatchJobSubmission, procmodel.ProcessWorkflowStatusTypeRunning
+	recorded := []procmodel.ProcessWorkflow{{WorkflowType: &sub, Status: &running}}
+	for _, tc := range []struct {
+		failed bool
+		want   string
+	}{
+		{false, "still running"},
+		{true, "still recording its outcome"},
+	} {
+		_, err := workflowToRetry("proc-1", recorded, tc.failed)
+		var he *httpx.Error
+		if !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Message, tc.want) {
+			t.Errorf("failed=%v: err = %v; want a conflict saying %q", tc.failed, err, tc.want)
+		}
 	}
 }

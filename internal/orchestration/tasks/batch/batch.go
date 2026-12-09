@@ -59,6 +59,7 @@ const linkEnvFile = ".airavata-link.env"
 type Tasks struct {
 	processes           *processrepo.ProcessRepository
 	jobSubmissionTasks  *processrepo.JobSubmissionTaskRepository
+	dataStagingTasks    *processrepo.DataStagingTaskRepository
 	slurmClusterConfigs *computerepo.SlurmClusterConfigRepository
 	batchDeployments    *applicationrepo.BatchDeploymentRepository
 	templates           *applicationrepo.TemplateRepository
@@ -71,6 +72,7 @@ type Tasks struct {
 // New returns the batch tasks over the given repositories.
 func New(processes *processrepo.ProcessRepository,
 	jobSubmissionTasks *processrepo.JobSubmissionTaskRepository,
+	dataStagingTasks *processrepo.DataStagingTaskRepository,
 	slurmClusterConfigs *computerepo.SlurmClusterConfigRepository,
 	batchDeployments *applicationrepo.BatchDeploymentRepository,
 	templates *applicationrepo.TemplateRepository,
@@ -82,6 +84,7 @@ func New(processes *processrepo.ProcessRepository,
 	return &Tasks{
 		processes:           processes,
 		jobSubmissionTasks:  jobSubmissionTasks,
+		dataStagingTasks:    dataStagingTasks,
 		slurmClusterConfigs: slurmClusterConfigs,
 		batchDeployments:    batchDeployments,
 		templates:           templates,
@@ -342,8 +345,13 @@ func (a *Tasks) slurmScript(ctx context.Context, process *model.Process, globalJ
 		}
 	}
 
+	tasks, err := a.dataStagingTasks.FindByProcessID(ctx, process.ID)
+	if err != nil {
+		return "", fmt.Errorf("staging tasks of process %s could not be read: %w", process.ID, err)
+	}
+
 	slog.Info("Building slurm script for process", "processId", process.ID)
-	return buildSlurmScript(process, deployment, template, clusterConfig, globalJobConfigs, issued, envFilePath)
+	return buildSlurmScript(process, deployment, template, clusterConfig, globalJobConfigs, issued, envFilePath, stagedByMapping(tasks))
 }
 
 func (a *Tasks) CancelBatchJob(ctx context.Context, executionContext *execution.Context, processID string, taskID string) (*execution.Context, error) {

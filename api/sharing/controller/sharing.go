@@ -40,6 +40,7 @@ type Controller struct {
 	svc        *service.Service
 	basePath   string
 	resourceID string
+	wrap       func(http.HandlerFunc) http.HandlerFunc
 }
 
 // New returns a handler mounting svc under basePath.
@@ -50,14 +51,25 @@ func New(svc *service.Service, basePath, resourceParam string) *Controller {
 	return &Controller{svc: svc, basePath: basePath, resourceID: resourceParam}
 }
 
+// Wrapped returns h with every route passed through wrap, as a deprecated façade's are.
+func (h *Controller) Wrapped(wrap func(http.HandlerFunc) http.HandlerFunc) *Controller {
+	out := *h
+	out.wrap = wrap
+	return &out
+}
+
 // Register mounts the sharing routes under one resource.
 func (h *Controller) Register(mux *http.ServeMux) {
 	base := h.basePath + "/{" + h.resourceID + "}/shares"
+	wrap := h.wrap
+	if wrap == nil {
+		wrap = func(f http.HandlerFunc) http.HandlerFunc { return f }
+	}
 
-	mux.HandleFunc("GET "+base, h.list)
-	mux.HandleFunc("POST "+base, h.share)
-	mux.HandleFunc("PUT "+base+"/{sharingId}", h.update)
-	mux.HandleFunc("DELETE "+base+"/{sharingId}", h.revoke)
+	mux.HandleFunc("GET "+base, wrap(h.list))
+	mux.HandleFunc("POST "+base, wrap(h.share))
+	mux.HandleFunc("PUT "+base+"/{sharingId}", wrap(h.update))
+	mux.HandleFunc("DELETE "+base+"/{sharingId}", wrap(h.revoke))
 }
 
 func (h *Controller) list(w http.ResponseWriter, r *http.Request) {

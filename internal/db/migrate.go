@@ -56,8 +56,7 @@ func Entities() []any {
 		&iammodel.ServiceAccountPermission{},
 		&iammodel.Group{},
 		&computemodel.SlurmCluster{},
-		&datamodel.SCPDataStorage{},
-		&datamodel.DataProduct{},
+		&datamodel.DataStorage{},
 		&applicationmodel.TemplateInput{},
 		&applicationmodel.TemplateOutput{},
 
@@ -65,6 +64,8 @@ func Entities() []any {
 		&iammodel.GroupMember{},
 		&computemodel.ClusterPartition{},
 		&computemodel.SlurmClusterConfig{},
+		// Its in-place outputs reference a cluster config.
+		&datamodel.DataProduct{},
 		&applicationmodel.BatchDeployment{},
 
 		// The nodes of a virtual dataset: a tree of references to registered products.
@@ -102,6 +103,7 @@ func Entities() []any {
 
 		// The steps of a process, in execution order.
 		&processmodel.DataStagingTask{},
+		&processmodel.DataStagingObject{},
 		&processmodel.JobSubmissionTask{},
 		&processmodel.JobMonitoringTask{},
 		&processmodel.InteractiveCommandTask{},

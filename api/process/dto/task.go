@@ -52,7 +52,7 @@ func taskCommon(c *httpx.Constraints, onFailure *model.OnFailureAction, retryCou
 
 func validateStorageType(c *httpx.Constraints, field string, t *data.DataStorageType) {
 	if t != nil && !t.Valid() {
-		c.Add(field, "Data storage type must be one of SCP, S3")
+		c.Add(field, "Data storage type must be one of SCP, S3, HPC")
 	}
 }
 
@@ -115,6 +115,25 @@ type DataStagingTaskResponse struct {
 	OnFailure  *model.OnFailureAction `json:"onFailure"`
 	RetryCount *int                   `json:"retryCount"`
 	TaskOrder  *int                   `json:"taskOrder"`
+
+	// The staging model, filled by launch and by the task as it runs. Absent on a task
+	// created through this API or by an earlier release.
+	Direction     *model.StagingDirection `json:"direction,omitempty"`
+	MappingID     *string                 `json:"mappingId,omitempty"`
+	DataProductID *string                 `json:"dataProductId,omitempty"`
+	DataStorageID *string                 `json:"dataStorageId,omitempty"`
+	StorageURI    *string                 `json:"storageUri,omitempty"`
+	StoragePath   *string                 `json:"storagePath,omitempty"`
+	ComputePath   *string                 `json:"computePath,omitempty"`
+	IsDirectory   bool                    `json:"isDirectory"`
+	Strategy      *model.TransferStrategy `json:"strategy,omitempty"`
+	RelayMode     *string                 `json:"relayMode,omitempty"`
+	BytesTotal    *int64                  `json:"bytesTotal,omitempty"`
+	BytesDone     *int64                  `json:"bytesDone,omitempty"`
+	ObjectsTotal  *int64                  `json:"objectsTotal,omitempty"`
+	ObjectsDone   *int64                  `json:"objectsDone,omitempty"`
+	Verification  *string                 `json:"verification,omitempty"`
+	SourceVersion *string                 `json:"sourceVersion,omitempty"`
 }
 
 func ToDataStagingTaskResponse(t *model.DataStagingTask) DataStagingTaskResponse {
@@ -130,6 +149,22 @@ func ToDataStagingTaskResponse(t *model.DataStagingTask) DataStagingTaskResponse
 		OnFailure:                  t.OnFailure,
 		RetryCount:                 t.RetryCount,
 		TaskOrder:                  t.TaskOrder,
+		Direction:                  t.Direction,
+		MappingID:                  t.MappingID,
+		DataProductID:              t.DataProductID,
+		DataStorageID:              t.DataStorageID,
+		StorageURI:                 t.StorageURI,
+		StoragePath:                t.StoragePath,
+		ComputePath:                t.ComputePath,
+		IsDirectory:                t.IsDirectory,
+		Strategy:                   t.Strategy,
+		RelayMode:                  t.RelayMode,
+		BytesTotal:                 t.BytesTotal,
+		BytesDone:                  t.BytesDone,
+		ObjectsTotal:               t.ObjectsTotal,
+		ObjectsDone:                t.ObjectsDone,
+		Verification:               t.Verification,
+		SourceVersion:              t.SourceVersion,
 	}
 }
 

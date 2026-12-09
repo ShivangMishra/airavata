@@ -922,7 +922,7 @@ func (h *harness) seedProduct(name, token string) (storageID, productID string) 
 // shareStorageWithUser grants one user access to a storage, as its owner.
 func (h *harness) shareStorageWithUser(storageID, userID, permission, ownerToken string) string {
 	h.t.Helper()
-	out := h.mustDo(http.MethodPost, "/api/v1/scp-data-storages/"+storageID+"/shares", ownerToken,
+	out := h.mustDo(http.MethodPost, "/api/v1/data-storages/"+storageID+"/shares", ownerToken,
 		map[string]any{"principalType": "USER", "principalId": userID, "permission": permission}, http.StatusCreated)
 	return out["resourceSharingId"].(string)
 }

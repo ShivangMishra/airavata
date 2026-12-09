@@ -24,89 +24,89 @@ import (
 	"context"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	model "github.com/apache/airavata/api/data/model"
 )
 
-// SCPDataStorageRepository reads and writes SCP data storages.
-//
-// Reads preload the SSH credential because the response DTO carries its public summary: the
-// host and the login user are columns on the storage itself, but the key it presents
-// is a reference, and a storage without it is not much use to a caller deciding
-// whether to put data there.
-type SCPDataStorageRepository struct{ db *gorm.DB }
+// DataStorageRepository reads and writes storages; a kind filter of "" matches every kind.
+type DataStorageRepository struct{ db *gorm.DB }
 
-// NewSCPDataStorageRepository returns a repository backed by db.
-func NewSCPDataStorageRepository(db *gorm.DB) *SCPDataStorageRepository {
-	return &SCPDataStorageRepository{db: db}
+// NewDataStorageRepository returns a repository backed by db.
+func NewDataStorageRepository(db *gorm.DB) *DataStorageRepository {
+	return &DataStorageRepository{db: db}
 }
 
 // WithTx returns a repository bound to tx.
-func (r *SCPDataStorageRepository) WithTx(tx *gorm.DB) *SCPDataStorageRepository {
-	return &SCPDataStorageRepository{db: tx}
+func (r *DataStorageRepository) WithTx(tx *gorm.DB) *DataStorageRepository {
+	return &DataStorageRepository{db: tx}
 }
 
-// withReferences is the read scope every lookup that feeds a response DTO starts from.
-func (r *SCPDataStorageRepository) withReferences(ctx context.Context) *gorm.DB {
-	return r.db.WithContext(ctx).Preload("SSHCredential")
+func (r *DataStorageRepository) withReferences(ctx context.Context, kind string) *gorm.DB {
+	q := r.db.WithContext(ctx).Preload("SSHCredential").Preload("Credential")
+	if kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	return q
 }
 
-// FindAll returns every storage.
-func (r *SCPDataStorageRepository) FindAll(ctx context.Context) ([]model.SCPDataStorage, error) {
-	var out []model.SCPDataStorage
-	err := r.withReferences(ctx).Find(&out).Error
+// FindAll returns every storage of kind.
+func (r *DataStorageRepository) FindAll(ctx context.Context, kind string) ([]model.DataStorage, error) {
+	var out []model.DataStorage
+	err := r.withReferences(ctx, kind).Find(&out).Error
 	return out, err
 }
 
 // FindByID returns one storage, or gorm.ErrRecordNotFound.
-func (r *SCPDataStorageRepository) FindByID(ctx context.Context, id string) (*model.SCPDataStorage, error) {
-	var out model.SCPDataStorage
-	if err := r.withReferences(ctx).First(&out, "data_id = ?", id).Error; err != nil {
+func (r *DataStorageRepository) FindByID(ctx context.Context, id string) (*model.DataStorage, error) {
+	var out model.DataStorage
+	if err := r.withReferences(ctx, "").First(&out, "data_id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// FindByOwnerID returns every storage owned by one user.
-func (r *SCPDataStorageRepository) FindByOwnerID(ctx context.Context, userID string) ([]model.SCPDataStorage, error) {
-	var out []model.SCPDataStorage
-	err := r.withReferences(ctx).Where("user_id = ?", userID).Find(&out).Error
+// FindByOwnerID returns every storage of kind owned by one user.
+func (r *DataStorageRepository) FindByOwnerID(ctx context.Context, userID, kind string) ([]model.DataStorage, error) {
+	var out []model.DataStorage
+	err := r.withReferences(ctx, kind).Where("user_id = ?", userID).Find(&out).Error
 	return out, err
 }
 
-// FindByIDsExcludingOwner returns the storages named by ids that userID does not own.
-//
-// The ids come from the sharing table, which no longer knows what kind of record it is
-// opening up beyond its type tag; this turns them back into entities. Storages the
-// caller owns are dropped, because ownership is not a share and the caller asking
-// "what has been shared with me?" already has /me for their own.
-func (r *SCPDataStorageRepository) FindByIDsExcludingOwner(ctx context.Context, ids []string, userID string) ([]model.SCPDataStorage, error) {
+// FindByIDsExcludingOwner returns the storages of kind named by ids that userID does not own.
+func (r *DataStorageRepository) FindByIDsExcludingOwner(ctx context.Context, ids []string, userID, kind string) ([]model.DataStorage, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	var out []model.SCPDataStorage
-	err := r.db.WithContext(ctx).
+	var out []model.DataStorage
+	err := r.withReferences(ctx, kind).
 		Where("data_id IN ? AND (user_id IS NULL OR user_id <> ?)", ids, userID).
 		Find(&out).Error
 	return out, err
 }
 
-// CountByKeyID reports how many storages still present one SSH credential, for the same
-// reason the cluster configs do: the key's foreign key is RESTRICT, and a 409 naming
-// what holds it beats a constraint violation.
-func (r *SCPDataStorageRepository) CountByKeyID(ctx context.Context, keyID string) (int64, error) {
+// CountByKeyID reports how many storages present one SSH credential.
+func (r *DataStorageRepository) CountByKeyID(ctx context.Context, keyID string) (int64, error) {
 	var n int64
-	err := r.db.WithContext(ctx).Model(&model.SCPDataStorage{}).
+	err := r.db.WithContext(ctx).Model(&model.DataStorage{}).
 		Where("ssh_credential_id = ?", keyID).Count(&n).Error
 	return n, err
 }
 
-// Save inserts or updates a storage.
-func (r *SCPDataStorageRepository) Save(ctx context.Context, s *model.SCPDataStorage) error {
-	return r.db.WithContext(ctx).Save(s).Error
+// CountByCredentialID reports how many storages present one generic credential.
+func (r *DataStorageRepository) CountByCredentialID(ctx context.Context, credentialID string) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.DataStorage{}).
+		Where("credential_id = ?", credentialID).Count(&n).Error
+	return n, err
+}
+
+// Save inserts or updates a storage. Associations are never written through it.
+func (r *DataStorageRepository) Save(ctx context.Context, s *model.DataStorage) error {
+	return r.db.WithContext(ctx).Omit(clause.Associations).Save(s).Error
 }
 
 // Delete removes a storage.
-func (r *SCPDataStorageRepository) Delete(ctx context.Context, s *model.SCPDataStorage) error {
+func (r *DataStorageRepository) Delete(ctx context.Context, s *model.DataStorage) error {
 	return r.db.WithContext(ctx).Delete(s).Error
 }

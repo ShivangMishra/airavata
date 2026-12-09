@@ -37,6 +37,7 @@ import (
 	credmodel "github.com/apache/airavata/api/credentials/model"
 	credrepo "github.com/apache/airavata/api/credentials/repository"
 	credsvc "github.com/apache/airavata/api/credentials/service"
+	datamodel "github.com/apache/airavata/api/data/model"
 	iammodel "github.com/apache/airavata/api/iam/model"
 	iamrepo "github.com/apache/airavata/api/iam/repository"
 	sharingdto "github.com/apache/airavata/api/sharing/dto"
@@ -398,5 +399,22 @@ func TestClusterDeleteIsRefusedWhileConfigsExist(t *testing.T) {
 
 	if err := svc.Delete(f.admin, f.clusterID); httpx.StatusOf(err) != 409 {
 		t.Fatalf("Delete with configs = %v (status %d), want 409", err, httpx.StatusOf(err))
+	}
+}
+
+// A config still referenced by a product tracked in place is refused with 409, not a 500.
+func TestConfigDeleteIsRefusedWhileProductsReferenceIt(t *testing.T) {
+	f := newConfigFixture(t)
+	out := f.mustCreate(t)
+	path, alice := "/scratch/alice/out", "alice"
+	if err := f.gdb.Create(&datamodel.DataProduct{IsFile: true, Path: &path, DataStorageType: datamodel.DataStorageTypeHPC,
+		DataStorageID: &out.SlurmClusterConfigID, ComputeConfigID: &out.SlurmClusterConfigID, OwnerID: &alice, CreatedAt: 1}).Error; err != nil {
+		t.Fatalf("create product: %v", err)
+	}
+	if err := f.configs.Delete(f.owner, out.SlurmClusterConfigID); httpx.StatusOf(err) != 409 {
+		t.Fatalf("delete of a config in use = %v, want 409", err)
+	}
+	if _, err := f.configs.Get(f.owner, out.SlurmClusterConfigID); err != nil {
+		t.Errorf("config after the refused delete: %v", err)
 	}
 }

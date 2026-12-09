@@ -77,15 +77,26 @@ type ResourceType string
 
 const (
 	ResourceTypeDataProduct          ResourceType = "DATA_PRODUCT"
-	ResourceTypeSCPDataStorage       ResourceType = "SCP_DATA_STORAGE"
+	ResourceTypeDataStorage          ResourceType = "SCP_DATA_STORAGE"
 	ResourceTypeVirtualDataDirectory ResourceType = "VIRTUAL_DATA_DIRECTORY"
 	ResourceTypeSlurmClusterConfig   ResourceType = "SLURM_CLUSTER_CONFIG"
+
+	// ResourceTypeDataStorageNext is what the next release writes for storages; read as an alias now.
+	ResourceTypeDataStorageNext ResourceType = "DATA_STORAGE"
 )
+
+// Aliases returns every stored value that names t, t first.
+func (t ResourceType) Aliases() []ResourceType {
+	if t == ResourceTypeDataStorage || t == ResourceTypeDataStorageNext {
+		return []ResourceType{ResourceTypeDataStorage, ResourceTypeDataStorageNext}
+	}
+	return []ResourceType{t}
+}
 
 // Valid reports whether t is a recognised resource type.
 func (t ResourceType) Valid() bool {
 	switch t {
-	case ResourceTypeDataProduct, ResourceTypeSCPDataStorage,
+	case ResourceTypeDataProduct, ResourceTypeDataStorage, ResourceTypeDataStorageNext,
 		ResourceTypeVirtualDataDirectory, ResourceTypeSlurmClusterConfig:
 		return true
 	}

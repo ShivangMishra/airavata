@@ -97,8 +97,10 @@ tags:
     description: An application's input/output contract, independent of where it runs.
   - name: Batch Deployments
     description: A template bound to a cluster, with the resource request a run starts from.
+  - name: Data Storages
+    description: Places data products live — SSH hosts and object-store buckets — one API for every kind.
   - name: SCP Data Storages
-    description: Hosts data is staged to and from over SCP.
+    description: Deprecated façade over Data Storages, restricted to kind SCP.
   - name: Data Products
     description: Registered datasets on a storage.
   - name: Sharing
@@ -1751,11 +1753,160 @@ paths:
         "502": { $ref: "#/components/responses/BadGateway" }
         "500": { $ref: "#/components/responses/InternalError" }
 
-  # ----------------------------------------------------- SCP data storages
+  # ----------------------------------------------------------- Data storages
+
+  /api/v1/data-storages:
+    get:
+      tags: [Data Storages]
+      summary: List all data storages
+      description: Requires the `storage:list` permission.
+      operationId: listDataStorages
+      responses:
+        "200":
+          description: Every storage, of every kind.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DataStorageResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    post:
+      tags: [Data Storages]
+      summary: Register a data storage
+      description: |
+        The owner comes from the token. `kind` picks the driver that validates
+        `config`; a kind this server has no driver for is a 400. The storage
+        authenticates with exactly one of `sshCredentialId` (SSH kinds),
+        `credentialId` (any other kind, of a credential kind the driver accepts) or
+        `anonymous: true` (non-SSH kinds only). The credential must be one the caller
+        owns.
+      operationId: createDataStorage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DataStorageRequest" }
+      responses:
+        "201":
+          description: The registered storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataStorageResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-storages/me:
+    get:
+      tags: [Data Storages]
+      summary: List the caller's data storages
+      operationId: listMyDataStorages
+      responses:
+        "200":
+          description: The storages the caller owns.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DataStorageResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-storages/shared-with-me:
+    get:
+      tags: [Data Storages]
+      summary: List data storages shared with the caller
+      description: Each entry carries `permission`, the caller's effective standing.
+      operationId: listDataStoragesSharedWithMe
+      responses:
+        "200":
+          description: The storages shared with the caller.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DataStorageResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-storages/{dataStorageId}:
+    parameters:
+      - $ref: "#/components/parameters/DataStorageId"
+    get:
+      tags: [Data Storages]
+      summary: Read a data storage
+      description: Requires a `READ` standing. Credentials are inlined as their public summaries.
+      operationId: getDataStorage
+      responses:
+        "200":
+          description: The storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataStorageResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    put:
+      tags: [Data Storages]
+      summary: Update a data storage
+      description: |
+        Requires a `WRITE` standing. `kind` cannot change. For an SSH-family storage
+        WRITE may change everything, as before; for any other kind, changing `config`
+        or the credential needs the owner (admins included in the refusal); others
+        may change `dataName` only.
+      operationId: updateDataStorage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DataStorageRequest" }
+      responses:
+        "200":
+          description: The updated storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataStorageResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      tags: [Data Storages]
+      summary: Delete a data storage
+      description: Owner or admin. 409 while it holds products or a running staging task.
+      operationId: deleteDataStorage
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  # ----------------------------------------------------- SCP data storages (deprecated)
+  # A façade over /data-storages restricted to kind SCP. Responses carry
+  # `Deprecation` (RFC 9745) and `Link: rel="successor-version"`; a storage of
+  # another kind answers 404 here.
 
   /api/v1/scp-data-storages:
     get:
       tags: [SCP Data Storages]
+      deprecated: true
       summary: List all SCP data storages
       description: Requires `ADMIN` or `SUPER_ADMIN` authority.
       operationId: listSCPDataStorages
@@ -1773,6 +1924,7 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
     post:
       tags: [SCP Data Storages]
+      deprecated: true
       summary: Register an SCP data storage
       description: |
         The owner comes from the token. The key must be one the caller owns. An
@@ -1799,6 +1951,7 @@ paths:
   /api/v1/scp-data-storages/me:
     get:
       tags: [SCP Data Storages]
+      deprecated: true
       summary: List the caller's SCP data storages
       operationId: listMySCPDataStorages
       responses:
@@ -1817,6 +1970,7 @@ paths:
   /api/v1/scp-data-storages/shared-with-me:
     get:
       tags: [SCP Data Storages]
+      deprecated: true
       summary: List SCP data storages shared with the caller
       description: |
         Each entry carries `permission`, the caller's effective standing. `WRITE`
@@ -1841,6 +1995,7 @@ paths:
       - $ref: "#/components/parameters/DataStorageId"
     get:
       tags: [SCP Data Storages]
+      deprecated: true
       summary: Read an SCP data storage
       description: Requires a `READ` standing. The key is inlined as its safe summary.
       operationId: getSCPDataStorage
@@ -1857,6 +2012,7 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
     put:
       tags: [SCP Data Storages]
+      deprecated: true
       summary: Update an SCP data storage
       description: Requires a `WRITE` standing.
       operationId: updateSCPDataStorage
@@ -1879,6 +2035,7 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
     delete:
       tags: [SCP Data Storages]
+      deprecated: true
       summary: Delete an SCP data storage
       description: Owner or admin.
       operationId: deleteSCPDataStorage
@@ -1913,8 +2070,10 @@ paths:
       tags: [Data Products]
       summary: Register a data product
       description: |
-        A path on an SCP data storage. Ownership comes from the token and the
+        A path on a data storage of any kind. Ownership comes from the token and the
         provision status is the server's to move, so neither is accepted in the body.
+        The path is checked against the storage (relative under an SCP `rootPath`, a
+        key relative to an S3 prefix, never ending in `/` for a file): a `400` says why.
       operationId: createDataProduct
       requestBody:
         required: true
@@ -1993,7 +2152,9 @@ paths:
     put:
       tags: [Data Products]
       summary: Update a data product
-      description: Requires a `WRITE` standing.
+      description: |
+        Requires a `WRITE` standing. A new path or storage is checked as on register
+        (`400` with the reason); an unchanged path is not checked again.
       operationId: updateDataProduct
       requestBody:
         required: true
@@ -2056,7 +2217,7 @@ paths:
             application/octet-stream:
               schema: { type: string, format: binary }
         "400":
-          description: The product is a directory, or does not live on SCP storage.
+          description: The product is a directory; only a file product's content is read.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2065,8 +2226,8 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: |
-            The product names no path, or its storage is missing the host, login user
-            or key a transfer needs.
+            The product names no path, or its storage is missing the settings or the
+            credential a transfer needs, or is of a kind this server does not support.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2085,8 +2246,9 @@ paths:
         alone. Missing parent directories are created first.
 
         Requires a `WRITE` standing **on the product** — the same standing editing the
-        record takes, since the path is part of the record. As with the download, no
-        standing on the storage is needed.
+        record takes, since the path is part of the record — and `WRITE` on its storage
+        for the caller or the product's owner, so `READ` on a storage never becomes a
+        write through a product registered on it.
 
         The content may be sent as the raw request body, which is what
         `curl --data-binary @file` sends, or as a `multipart/form-data` part named
@@ -2115,8 +2277,8 @@ paths:
               schema: { $ref: "#/components/schemas/DataProductResponse" }
         "400":
           description: |
-            The product is a directory, does not live on SCP storage, or the body
-            could not be read.
+            The product is a directory (only a file product's content is written), or
+            the body could not be read.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2125,13 +2287,14 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: |
-            The product names no path, or its storage is missing the host, login user
-            or key a transfer needs.
+            The product names no path, its storage is missing the settings or the
+            credential a transfer needs, or the product was re-pointed or deleted while
+            the content uploaded.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "413":
-          description: The body exceeded the 5 GiB upload cap.
+          description: The body exceeded the upload cap (AIRAVATA_UPLOAD_MAX_BYTES, 5 GiB by default).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2278,10 +2441,19 @@ paths:
       tags: [Processes]
       summary: Launch a process
       description: |
-        Owner only. Takes no body. Answers `202`: the tasks are recorded here, and
+        Owner only (or an admin, checked for data access as the run's owner). Takes no
+        body. Answers `202`: the tasks are recorded here, and
         carrying them out is later work done elsewhere. The body is the process
         itself, so a caller that launched by id has the run to hand. What the launch
-        produced is read back through the process's task collections.
+        produced is read back through the process's task collections. An output
+        mapping needs `WRITE` on its data product, and `WRITE` on that product's storage
+        for the caller or the product's owner; `READ` is enough for an input.
+        A data input or output mapped to no value is not staged; a required data
+        input with no value is a `409`, as is an output that another unfinished run is
+        still producing in place. A refused launch saves nothing. If the submission
+        workflow cannot be started,
+        the launch answers `500` and records the run and that workflow `FAILED`, so
+        the run can be retried.
       operationId: launchProcess
       responses:
         "202":
@@ -2307,8 +2479,15 @@ paths:
         Owner only. Takes no body. Starts again the workflow whose latest run failed —
         the job submission, or, once that succeeded, the job completion — and skips
         every task that has already completed, so the run picks up at the step that
-        failed. Refused with `409` while a workflow is still running, before the
-        process is launched, or when no workflow's latest run failed. Answers `202`
+        failed. Refused with `409` while a workflow is still running (including the
+        moment after a run fails, while it records the failure), before the
+        process is launched, or when no workflow's latest run failed. Each output not
+        yet staged out is checked again as at launch: `403` if the caller now holds its
+        data product below `WRITE` (or neither they nor its owner may write its storage),
+        `409` if that product was deleted. A task launch planned and not yet completed
+        whose product was re-pointed since launch is `409`: launch a new process. A staging task
+        created through the API, or by the previous release, is checked again on its
+        destination storage instead (`403` below `WRITE`). Answers `202`
         with the process as it now stands.
       operationId: retryProcess
       responses:
@@ -2447,6 +2626,8 @@ paths:
       description: |
         The task belongs to the process in the path; there is no `processId` in the
         body, so a task cannot be moved to a different process by editing it.
+        A source storage needs READ and a destination storage WRITE, and an HPC side
+        must be the process's own cluster config; otherwise 403. Update checks the same.
       operationId: createDataStagingTask
       requestBody:
         required: true
@@ -2802,6 +2983,90 @@ paths:
       tags: [Processes]
       summary: Delete an interactive command task
       operationId: deleteInteractiveCommandTask
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-storages/{dataStorageId}/shares:
+    parameters:
+      - $ref: "#/components/parameters/DataStorageId"
+    get:
+      tags: [Sharing]
+      summary: List who has access to this data storage
+      description: >-
+        Both principal kinds together. Restricted to the owner and platform admins:
+        the list names who holds the record, which is more than a grantee needs to
+        know.
+      responses:
+        "200":
+          description: The grants made on this record.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ShareResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    post:
+      tags: [Sharing]
+      summary: Grant a principal access to this data storage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ShareRequest" }
+      responses:
+        "201":
+          description: The grant that was created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShareResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/data-storages/{dataStorageId}/shares/{sharingId}:
+    parameters:
+      - $ref: "#/components/parameters/DataStorageId"
+      - $ref: "#/components/parameters/SharingId"
+    put:
+      tags: [Sharing]
+      summary: Change what a grant confers
+      description: >-
+        Only the permission is editable. The subject is fixed when the grant is
+        created, because moving it to a different principal would be a revoke and a
+        grant wearing one id.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ShareUpdate" }
+      responses:
+        "200":
+          description: The updated grant.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShareResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      tags: [Sharing]
+      summary: Revoke a grant
       responses:
         "204": { $ref: "#/components/responses/NoContent" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -3353,7 +3618,10 @@ components:
         resourceSharingId: { type: string }
         resourceType:
           type: string
-          enum: [DATA_PRODUCT, SCP_DATA_STORAGE, VIRTUAL_DATA_DIRECTORY, SLURM_CLUSTER_CONFIG]
+          description: >-
+            `SCP_DATA_STORAGE` names a data storage of any kind; `DATA_STORAGE` is what the
+            next release writes for one, and is read the same way.
+          enum: [DATA_PRODUCT, SCP_DATA_STORAGE, DATA_STORAGE, VIRTUAL_DATA_DIRECTORY, SLURM_CLUSTER_CONFIG]
         resourceId: { type: string }
         principalType:
           type: string
@@ -3422,9 +3690,18 @@ components:
     DataProductPermission:
       type: string
       enum: [READ, WRITE]
+    ProductStorageType:
+      type: string
+      description: |
+        A storage's kind, as a product request may name it. `HPC` is never accepted here:
+        only a launch registers an output tracked in place.
+      enum: [SCP, S3]
     DataStorageType:
       type: string
-      enum: [SCP, HPC]
+      description: |
+        A storage's kind, or `HPC` for an output tracked in place, whose
+        `dataStorageId` (and `computeConfigId`) is a cluster config id.
+      enum: [SCP, S3, HPC]
     ProvisionStatus:
       type: string
       description: |
@@ -3804,7 +4081,8 @@ components:
         `{accountName, accountKey}`; `AZURE_STORAGE_SAS` `{accountName, sasToken}`;
         `AZURE_SERVICE_PRINCIPAL` `{tenantId, clientId, clientSecret}`. Unknown fields
         are rejected (except in a GCP key file). Required on create; omitted on update
-        keeps the stored secret.
+        keeps the stored secret. Only `AWS_ACCESS_KEY` is used by a storage kind today
+        (`S3`); the GCP and Azure kinds are stored for drivers to come.
       properties:
         credentialName: { type: string }
         kind: { $ref: "#/components/schemas/CredentialKind" }
@@ -4152,10 +4430,65 @@ components:
 
     # ----------------------------------------------------------- Data
 
+    DataStorageRequest:
+      type: object
+      description: |
+        The create/update payload of `/data-storages`. There is no owner field.
+        Give at most one of `sshCredentialId`, `credentialId` and `anonymous`;
+        which one is required depends on the kind.
+      properties:
+        dataName: { type: string }
+        kind:
+          type: string
+          description: A storage kind this server has a driver for (`SCP`, `S3`).
+        config:
+          type: object
+          additionalProperties: true
+          description: |
+            The kind's non-secret settings, validated strictly by its driver (unknown
+            fields are rejected). `SCP`: `host`, `port` (default 22), `loginUser`,
+            `rootPath`. `S3`: `bucket`, `region` (required without `endpoint`),
+            `prefix`, `endpoint`, `forcePathStyle`, `caBundle` (PEM), `sse`
+            (`{mode: AES256|aws:kms|aws:kms:dsse, kmsKeyId}`), `requesterPays`. Never
+            put a secret here.
+        sshCredentialId: { type: [string, "null"], format: uuid }
+        credentialId: { type: [string, "null"], format: uuid }
+        anonymous: { type: boolean, default: false }
+      required: [dataName, kind, config]
+
+    DataStorageResponse:
+      type: object
+      properties:
+        dataId: { type: string, format: uuid }
+        dataName: { type: [string, "null"] }
+        ownerId: { type: [string, "null"] }
+        kind: { type: string }
+        config:
+          type: object
+          additionalProperties: true
+          description: The normalised config (defaults filled in).
+        sshCredentialId: { type: [string, "null"], format: uuid }
+        sshCredential:
+          oneOf:
+            - { $ref: "#/components/schemas/SSHCredentialResponse" }
+            - { type: "null" }
+        credentialId: { type: [string, "null"], format: uuid }
+        credential:
+          oneOf:
+            - { $ref: "#/components/schemas/CredentialResponse" }
+            - { type: "null" }
+        anonymous: { type: boolean }
+        createdAt: { type: integer, format: int64, description: Epoch milliseconds; 0 for storages registered before kinds existed. }
+        updatedAt: { type: integer, format: int64 }
+        permission:
+          type: string
+          enum: [READ, WRITE]
+      required: [dataId, kind, config, anonymous, createdAt, updatedAt]
+
     SCPDataStorageRequest:
       type: object
       description: |
-        The create/update payload for a storage. There is no owner field.
+        The create/update payload of the deprecated `/scp-data-storages`. There is no owner field.
       properties:
         dataName: { type: string }
         hostName: { type: string }
@@ -4206,9 +4539,9 @@ components:
         path: { type: string }
         dataStorageId: { type: string, format: uuid }
         dataStorageType:
-          description: Defaults to `SCP`, the only kind `dataStorageId` resolves against.
+          description: Optional. Set from the storage's kind; a value that disagrees with it is a 400.
           oneOf:
-            - { $ref: "#/components/schemas/DataStorageType" }
+            - { $ref: "#/components/schemas/ProductStorageType" }
             - { type: "null" }
       required: [dataName, isFile, path, dataStorageId]
 
@@ -4227,7 +4560,22 @@ components:
         ownerId: { type: [string, "null"] }
         dataStorageId: { type: [string, "null"], format: uuid }
         dataStorageType: { $ref: "#/components/schemas/DataStorageType" }
+        computeConfigId:
+          type: [string, "null"]
+          format: uuid
+          description: The cluster config of an `HPC` product (an output tracked in place).
         createdAt: { type: integer, format: int64 }
+        sizeBytes:
+          type: integer
+          format: int64
+          description: Server-maintained. The size an upload or a stage-out last verified.
+        checksum:
+          type: string
+          description: |
+            Server-maintained. `sha256:<hex>` (or `crc32c:<base64>`) of a file; for a
+            directory, `sha256:` of its manifest (sorted `path size checksum` lines).
+        versionId: { type: string, description: Server-maintained. The storage's version id, where it has one. }
+        verifiedAt: { type: integer, format: int64, description: Server-maintained. Epoch milliseconds. }
         permission:
           type: string
           description: |
@@ -4488,7 +4836,36 @@ components:
             - { type: "null" }
         retryCount: { type: [integer, "null"] }
         taskOrder: { type: [integer, "null"] }
-      required: [taskId]
+        direction:
+          type: string
+          enum: [STAGE_IN, STAGE_OUT]
+          description: Set by launch. Absent on a task created through this API or by an earlier release.
+        mappingId: { type: string, description: The input or output mapping this task serves. }
+        dataProductId:
+          type: string
+          description: The product staged. Cleared if the product is deleted after the run finished.
+        dataStorageId:
+          type: string
+          description: The storage staged through. Cleared if the storage is deleted after the run finished.
+        storageUri: { type: string, description: "Display snapshot of where the data lives, e.g. scp://user@host/path." }
+        storagePath: { type: string }
+        computePath: { type: string, description: Path in the run's work directory; a directory ends with "/". }
+        isDirectory: { type: boolean }
+        strategy:
+          type: string
+          enum: [RELAY, DIRECT, SERVER_COPY, IN_PLACE, MOUNT]
+          description: How the bytes moved, chosen when the run was launched.
+        relayMode: { type: string, enum: [STREAM, SPOOL] }
+        bytesTotal: { type: integer, format: int64 }
+        bytesDone: { type: integer, format: int64 }
+        objectsTotal: { type: integer, format: int64 }
+        objectsDone: { type: integer, format: int64 }
+        verification:
+          type: string
+          enum: [CHECKSUM, PART_CHECKSUMS, SIZE_ONLY]
+          description: What the transfer proved about the bytes the destination holds.
+        sourceVersion: { type: string, description: The source's revision and checksum observed at transfer. }
+      required: [taskId, isDirectory]
 
     JobSubmissionTaskRequest:
       type: object

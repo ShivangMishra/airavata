@@ -46,12 +46,20 @@ import (
 	datasvc "github.com/apache/airavata/api/data/service"
 	iamrepo "github.com/apache/airavata/api/iam/repository"
 	iamsvc "github.com/apache/airavata/api/iam/service"
+	processmodel "github.com/apache/airavata/api/process/model"
 	processrepo "github.com/apache/airavata/api/process/repository"
 	processsvc "github.com/apache/airavata/api/process/service"
 	sharingrepo "github.com/apache/airavata/api/sharing/repository"
 	sharingsvc "github.com/apache/airavata/api/sharing/service"
 	orchestration "github.com/apache/airavata/internal/orchestration"
+	"github.com/apache/airavata/internal/orchestration/execution"
+	datatasks "github.com/apache/airavata/internal/orchestration/tasks/data"
+	"github.com/apache/airavata/internal/orchestration/workarea"
 	"github.com/apache/airavata/internal/ssh"
+	"github.com/apache/airavata/internal/storage"
+	"github.com/apache/airavata/internal/storage/objectstore"
+	"github.com/apache/airavata/internal/storage/sshfs"
+	"github.com/apache/airavata/internal/storage/transfer"
 	"github.com/cschleiden/go-workflows/backend"
 )
 
@@ -102,7 +110,8 @@ type Services struct {
 	BatchDeployment *applicationsvc.BatchDeploymentService
 
 	// Data.
-	SCPDataStorage              *datasvc.SCPDataStorageService
+	DataStorage                 *datasvc.DataStorageService
+	DataStorageSharing          *sharingsvc.Service
 	SCPDataStorageSharing       *sharingsvc.Service
 	DataProduct                 *datasvc.DataProductService
 	DataProductSharing          *sharingsvc.Service
@@ -143,7 +152,7 @@ type Repositories struct {
 	SlurmClusterConfigs     *computerepo.SlurmClusterConfigRepository
 	Templates               *applicationrepo.TemplateRepository
 	BatchDeployments        *applicationrepo.BatchDeploymentRepository
-	SCPDataStorages         *datarepo.SCPDataStorageRepository
+	DataStorages            *datarepo.DataStorageRepository
 	DataProducts            *datarepo.DataProductRepository
 	VirtualDataDirectories  *datarepo.VirtualDataDirectoryRepository
 	VirtualDataFiles        *datarepo.VirtualDataFileRepository
@@ -174,7 +183,7 @@ func NewRepositories(db *gorm.DB) *Repositories {
 		SlurmClusterConfigs:     computerepo.NewSlurmClusterConfigRepository(db),
 		Templates:               applicationrepo.NewTemplateRepository(db),
 		BatchDeployments:        applicationrepo.NewBatchDeploymentRepository(db),
-		SCPDataStorages:         datarepo.NewSCPDataStorageRepository(db),
+		DataStorages:            datarepo.NewDataStorageRepository(db),
 		DataProducts:            datarepo.NewDataProductRepository(db),
 		VirtualDataDirectories:  datarepo.NewVirtualDataDirectoryRepository(db),
 		VirtualDataFiles:        datarepo.NewVirtualDataFileRepository(db),
@@ -210,7 +219,7 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 	clusterConfigs := repos.SlurmClusterConfigs
 	templates := repos.Templates
 	deployments := repos.BatchDeployments
-	storages := repos.SCPDataStorages
+	storages := repos.DataStorages
 	shares := repos.Shares
 	products := repos.DataProducts
 	virtualDirs := repos.VirtualDataDirectories
@@ -238,14 +247,31 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 	slurmClusterConfigSvc := computesvc.NewSlurmClusterConfigService(db, clusterConfigs, shares, clusters, keyAccess, users, groupMembers)
 	slurmClusterConfigSharingSvc := computesvc.NewSlurmClusterConfigSharingService(db, clusterConfigs, shares, groups, users, groupMembers)
 	clusterPartitionSvc := computesvc.NewClusterPartitionService(db, partitions, clusters)
-	scpDataStorageSvc := datasvc.NewSCPDataStorageService(db, storages, shares, keyAccess, products, users, groupMembers)
+	stagingObjects := processrepo.NewStagingObjectRepository(db)
+	dataStorageSharingSvc := datasvc.NewDataStorageSharingService(db, storages, shares, groups, users, groupMembers)
 	scpDataStorageSharingSvc := datasvc.NewSCPDataStorageSharingService(db, storages, shares, groups, users, groupMembers)
-	dataProductSvc := datasvc.NewDataProductService(db, products, shares, storages, users, groupMembers)
-	dataProductSharingSvc := datasvc.NewDataProductSharingService(db, products, shares, groups, users, groupMembers)
-
 	sshContext := ssh.NewGlobalSSHContext()
 
-	dataTransferSvc := datasvc.NewDataTransferService(db, products, shares, storages, clusterConfigs, groupMembers, datasvc.NewSCPTransport(sshContext))
+	// Every storage driver this server supports, in one place.
+	storageRegistry := storage.NewRegistry(sshfs.SCP(sshContext), objectstore.S3With(objectstore.S3Options{
+		WriteBudget:        cfg.Transfer.S3WriteBufferBytes,
+		MultipartThreshold: cfg.Transfer.S3MultipartThresholdBytes,
+		PartSize:           cfg.Transfer.S3PartBytes,
+		PartConcurrency:    cfg.Transfer.S3PartConcurrency,
+	}))
+
+	principals := iamrepo.NewPrincipalLoader(db, permissions)
+	dataProductSvc := datasvc.NewDataProductService(db, products, shares, storages, users, groupMembers, storageRegistry, principals, stagingObjects)
+	dataProductSharingSvc := datasvc.NewDataProductSharingService(db, products, shares, groups, users, groupMembers)
+	transferEngine := transfer.NewEngine(transferLimits(cfg.Transfer))
+	slurmWorkArea := workarea.NewSlurm(clusterConfigs, storageRegistry)
+	workAreas := workarea.Areas{processmodel.ProcessTypeBatchJob: slurmWorkArea}
+	storageOpener := datasvc.NewStorageOpener(storageRegistry, storages, credentialAccess, slurmWorkArea)
+	dataStorageSvc := datasvc.NewDataStorageService(db, storages, shares, storageRegistry, keyAccess, credentialAccess, storageOpener, products, users, groupMembers, stagingObjects)
+	// Validated when the configuration was loaded.
+	transferPolicy, _ := transfer.ParsePolicy(cfg.Transfer.Strategies)
+
+	dataTransferSvc := datasvc.NewDataTransferService(db, products, storages, shares, groupMembers, principals, storageOpener, transferEngine, cfg.Transfer.UploadMaxBytes)
 	virtualDataDirectorySvc := datasvc.NewVirtualDataDirectoryService(db, virtualDirs, virtualFiles, shares, products, users, groupMembers)
 	virtualDataFileSvc := datasvc.NewVirtualDataFileService(db, virtualDirs, virtualFiles, shares, products, groupMembers)
 	virtualDataDirectorySharingSvc := datasvc.NewVirtualDataDirectorySharingService(db, virtualDirs, shares, groups, users, groupMembers)
@@ -253,8 +279,10 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 
 	linkSvc := processsvc.NewLinkService(repos.Links, processes, link.NewRegistry(), cfg.PublicURL)
 
+	dataTasks := datatasks.New(processes, stagingTasks, stagingObjects, products, storageOpener,
+		datasvc.NewProductRemover(db, products, shares), workAreas, transferEngine, execution.NewTaskTracker(repos.TaskStatuses))
 	executionEngine := orchestration.NewExecutionEngine(stagingTasks, submissionTasks,
-		monitoringTasks, products, storages, clusterConfigs, processes, deployments, templates, batchStatus, statuses, repos.TaskStatuses, processWorkflows, workflowBackend, sshContext, linkSvc)
+		monitoringTasks, dataTasks, clusterConfigs, processes, deployments, templates, batchStatus, statuses, repos.TaskStatuses, processWorkflows, workflowBackend, sshContext, linkSvc)
 	executionEngine.StartEngine()
 
 	return &Services{
@@ -277,7 +305,7 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 		// lives in other verticals — hence both repositories here.
 		SSHCredential:    sshCredentialSvc,
 		InteractiveAuth:  credentialssvc.NewInteractiveAuthService(sshContext),
-		Credential:       credentialssvc.NewCredentialService(repos.Credentials, secretSource, users),
+		Credential:       credentialssvc.NewCredentialService(repos.Credentials, secretSource, users, storages),
 		CredentialAccess: credentialAccess,
 
 		SlurmCluster:              slurmClusterSvc,
@@ -289,7 +317,8 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 		Template:        templateSvc,
 		BatchDeployment: batchDeploymentSvc,
 
-		SCPDataStorage:        scpDataStorageSvc,
+		DataStorage:           dataStorageSvc,
+		DataStorageSharing:    dataStorageSharingSvc,
 		SCPDataStorageSharing: scpDataStorageSharingSvc,
 		DataProduct:           dataProductSvc,
 		DataProductSharing:    dataProductSharingSvc,
@@ -303,18 +332,33 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 		ProcessStatus:          statusSvc,
 		TaskStatus:             processsvc.NewTaskStatusService(repos.TaskStatuses, processes),
 		ProcessWorkflow:        processWorkflowSvc,
-		DataStagingTask:        processsvc.NewDataStagingTaskService(db, stagingTasks, processes),
+		DataStagingTask:        processsvc.NewDataStagingTaskService(db, stagingTasks, processes, dataStorageSvc),
 		JobSubmissionTask:      processsvc.NewJobSubmissionTaskService(db, submissionTasks, processes),
 		JobMonitoringTask:      processsvc.NewJobMonitoringTaskService(db, monitoringTasks, processes),
 		InteractiveCommandTask: processsvc.NewInteractiveCommandTaskService(db, commandTasks, processes),
 
 		Launch: processsvc.NewLaunchService(db, processSvs, batchDeploymentSvc,
 			templateSvc, slurmClusterSvc, slurmClusterConfigSvc,
-			sshCredentialSvc, scpDataStorageSvc, dataProductSvc, statusSvc, stagingTasks, submissionTasks,
-			monitoringTasks, commandTasks, processWorkflows, executionEngine),
+			sshCredentialSvc, dataStorageSvc, dataProductSvc, statusSvc, stagingTasks, submissionTasks,
+			monitoringTasks, commandTasks, processWorkflows, repos.TaskStatuses, executionEngine,
+			storageOpener, workAreas, transferPolicy, principals, stagingObjects),
 
 		Link: linkSvc,
 
 		ExecutionEngine: executionEngine,
+	}
+}
+
+// transferLimits maps the configuration onto the copy engine's limits.
+func transferLimits(c config.TransferConfig) transfer.Limits {
+	return transfer.Limits{
+		MaxBytes:          c.RelayMaxBytes,
+		MaxTransfers:      c.RelayMaxTransfers,
+		MaxStreams:        c.RelayMaxStreams,
+		MaxBytesPerSecond: c.RelayMaxBytesPerSecond,
+		SpoolDir:          c.RelaySpoolDir,
+		SpoolMaxBytes:     c.RelaySpoolMaxBytes,
+		Readback:          c.Readback,
+		RequireChecksum:   c.RequireChecksum,
 	}
 }

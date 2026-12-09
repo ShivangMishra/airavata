@@ -117,3 +117,29 @@ func TestDocsSharingWorkedExample(t *testing.T) {
 		}
 	}
 }
+
+// The storage share listing docs/sharing.md prints: a USER grant and a GROUP grant on one
+// storage, listed together under resourceType SCP_DATA_STORAGE whatever the route.
+func TestDocsSharingStorageListing(t *testing.T) {
+	h := newHarness(t)
+	_, storage := h.seedStorage("doc-storage", tokenAlice)
+	team := h.seedGroup("doc-storage-team", tokenAlice)
+	base := "/api/v1/data-storages/" + storage + "/shares"
+	h.mustDo(http.MethodPost, base, tokenAlice,
+		map[string]any{"principalType": "USER", "principalId": "bob", "permission": "READ"}, http.StatusCreated)
+	h.mustDo(http.MethodPost, base, tokenAlice,
+		map[string]any{"principalType": "GROUP", "principalId": team, "permission": "WRITE"}, http.StatusCreated)
+
+	for _, route := range []string{base, "/api/v1/scp-data-storages/" + storage + "/shares"} {
+		got := map[string]string{}
+		for _, s := range h.list(route, tokenAlice) {
+			if s["resourceType"] != "SCP_DATA_STORAGE" || s["resourceId"] != storage {
+				t.Errorf("%s: share names %v/%v, want SCP_DATA_STORAGE/%s", route, s["resourceType"], s["resourceId"], storage)
+			}
+			got[s["principalType"].(string)+" "+s["principalId"].(string)] = s["permission"].(string)
+		}
+		if len(got) != 2 || got["USER bob"] != "READ" || got["GROUP "+team] != "WRITE" {
+			t.Errorf("%s: shares = %v, want bob READ and the team WRITE", route, got)
+		}
+	}
+}

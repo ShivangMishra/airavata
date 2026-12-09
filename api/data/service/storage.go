@@ -21,13 +21,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 
 	"gorm.io/gorm"
 
 	"github.com/apache/airavata/internal/auth"
 	"github.com/apache/airavata/internal/httpx"
 	"github.com/apache/airavata/internal/permission"
+	"github.com/apache/airavata/internal/ptr"
+	"github.com/apache/airavata/internal/storage"
 
 	credmodel "github.com/apache/airavata/api/credentials/model"
 	credsvc "github.com/apache/airavata/api/credentials/service"
@@ -40,15 +44,9 @@ import (
 	sharingsvc "github.com/apache/airavata/api/sharing/service"
 )
 
-// storageAccess resolves what the calling principal may do with a storage.
-//
-// Same model as a data product: strongest of ownership, a share naming the caller, and
-// a share naming a group they are an active member of, with platform admins treated as
-// owners. Control — deleting a storage and managing its shares — is not reachable
-// through a share.
 type storageAccess struct {
 	access
-	storages *repository.SCPDataStorageRepository
+	storages *repository.DataStorageRepository
 	sharing  *sharingrepo.Repository
 }
 
@@ -60,139 +58,159 @@ func (a storageAccess) withTx(tx *gorm.DB) storageAccess {
 	}
 }
 
-// requireStorage loads a storage or reports 404.
-func (a storageAccess) requireStorage(ctx context.Context, id string) (*model.SCPDataStorage, error) {
-	storage, err := a.storages.FindByID(ctx, id)
-	if err != nil {
-		return nil, notFoundAs(err, "SCP data storage not found: %s", id)
-	}
-	return storage, nil
+func (a storageAccess) requireStorage(ctx context.Context, id string) (*model.DataStorage, error) {
+	return a.requireStorageOfKind(ctx, id, "")
 }
 
-// permissionOf returns the caller's effective permission on storage and whether they
-// control it.
-func (a storageAccess) permissionOf(ctx context.Context, storage *model.SCPDataStorage) (sharingmodel.AccessPermission, bool, error) {
-	shares, err := a.sharing.FindByResource(ctx, sharingmodel.ResourceTypeSCPDataStorage, storage.ID)
+// requireStorageOfKind loads a storage; a kind other than kind (when set) is not found,
+// so the SCP façade never reveals an object store.
+func (a storageAccess) requireStorageOfKind(ctx context.Context, id, kind string) (*model.DataStorage, error) {
+	label := "Data storage"
+	if kind == string(storage.KindSCP) {
+		label = "SCP data storage"
+	}
+	s, err := a.storages.FindByID(ctx, id)
+	if err != nil {
+		return nil, notFoundAs(err, "%s not found: %s", label, id)
+	}
+	if kind != "" && s.EffectiveKind() != kind {
+		return nil, httpx.NotFound("%s not found: %s", label, id)
+	}
+	return s, nil
+}
+
+func (a storageAccess) permissionOf(ctx context.Context, s *model.DataStorage) (sharingmodel.AccessPermission, bool, error) {
+	shares, err := a.sharing.FindByResource(ctx, sharingmodel.ResourceTypeDataStorage, s.ID)
 	if err != nil {
 		return sharingmodel.AccessPermissionNone, false, err
 	}
-	return a.access.PermissionOf(ctx, storage.OwnerID, shares)
+	return a.access.PermissionOf(ctx, s.OwnerID, shares)
 }
 
-// require checks that the caller holds at least want.
-func (a storageAccess) require(ctx context.Context, storage *model.SCPDataStorage, want sharingmodel.AccessPermission) (sharingmodel.AccessPermission, error) {
-	held, _, err := a.permissionOf(ctx, storage)
+func (a storageAccess) require(ctx context.Context, s *model.DataStorage, want sharingmodel.AccessPermission) (sharingmodel.AccessPermission, error) {
+	held, _, err := a.permissionOf(ctx, s)
 	if err != nil {
 		return sharingmodel.AccessPermissionNone, err
 	}
 	if !held.Allows(want) {
 		return sharingmodel.AccessPermissionNone, httpx.Forbidden(
-			"Access denied: SCP data storage %s is not shared with you for %s", storage.ID, want)
+			"Access denied: data storage %s is not shared with you for %s", s.ID, want)
 	}
 	return held, nil
 }
 
-// requireControl allows only the owner and platform admins.
-func (a storageAccess) requireControl(ctx context.Context, storage *model.SCPDataStorage) error {
-	_, controls, err := a.permissionOf(ctx, storage)
+func (a storageAccess) requireControl(ctx context.Context, s *model.DataStorage) error {
+	_, controls, err := a.permissionOf(ctx, s)
 	if err != nil {
 		return err
 	}
 	if !controls {
-		return httpx.Forbidden("Access denied: only the owner of SCP data storage %s may do that", storage.ID)
+		return httpx.Forbidden("Access denied: only the owner of data storage %s may do that", s.ID)
 	}
 	return nil
 }
 
-// requireStorageReadable is the check the product service runs before letting a
-// dataset be registered into a storage. It lives here so both services read the same
-// rule.
-func requireStorageReadable(ctx context.Context, base access, sharing *sharingrepo.Repository, storage *model.SCPDataStorage) error {
+func requireStorageReadable(ctx context.Context, base access, sharing *sharingrepo.Repository, s *model.DataStorage) error {
 	a := storageAccess{access: base, sharing: sharing}
-	_, err := a.require(ctx, storage, sharingmodel.AccessPermissionRead)
+	_, err := a.require(ctx, s, sharingmodel.AccessPermissionRead)
 	return err
 }
 
-// SCPDataStorageService manages the storages datasets are staged through.
-//
-// Registering one is self-service: any authenticated caller may declare a storage on a
-// host of their choosing, under an account of their choosing, presenting one of their
-// own SSH credentials, and it belongs to them. Everyone else reaches it through its sharing
-// rules — which is how they stage under a key they do not hold.
-type SCPDataStorageService struct {
+// DataStorageService manages storages of every kind; each kind's driver supplies its rules.
+type DataStorageService struct {
 	storageAccess
 	db       *gorm.DB
+	registry *storage.Registry
 	keys     *credsvc.KeyAccess
+	creds    *credsvc.Access
+	opener   *StorageOpener
 	products *repository.DataProductRepository
 	users    *iamrepo.UserRepository
+	inUse    []StagingReferrer
 }
 
-// NewSCPDataStorageService returns a storage service.
-func NewSCPDataStorageService(
+// NewDataStorageService returns a storage service.
+func NewDataStorageService(
 	db *gorm.DB,
-	storages *repository.SCPDataStorageRepository,
+	storages *repository.DataStorageRepository,
 	sharing *sharingrepo.Repository,
+	registry *storage.Registry,
 	keys *credsvc.KeyAccess,
+	creds *credsvc.Access,
+	opener *StorageOpener,
 	products *repository.DataProductRepository,
 	users *iamrepo.UserRepository,
 	members *iamrepo.GroupMemberRepository,
-) *SCPDataStorageService {
-	return &SCPDataStorageService{
+	inUse ...StagingReferrer,
+) *DataStorageService {
+	return &DataStorageService{
 		storageAccess: storageAccess{
 			access:   sharingsvc.NewAccess(members),
 			storages: storages,
 			sharing:  sharing,
 		},
 		db:       db,
+		registry: registry,
 		keys:     keys,
+		creds:    creds,
+		opener:   opener,
 		products: products,
 		users:    users,
+		inUse:    inUse,
 	}
 }
 
-// List returns every storage across every owner. Needs storage:list — it names who stages what
-// where.
-func (s *SCPDataStorageService) List(ctx context.Context) ([]dto.SCPDataStorageResponse, error) {
+// storageSpec is a create/update request in one shape for both route families.
+type storageSpec struct {
+	name            *string
+	kind            string
+	config          json.RawMessage
+	sshCredentialID *string
+	credentialID    *string
+	anonymous       bool
+	// keepRootPath carries the stored rootPath over: the SCP façade's body has no field for it.
+	keepRootPath bool
+}
+
+func specOf(req *dto.DataStorageRequest) storageSpec {
+	return storageSpec{name: req.DataName, kind: req.Kind, config: req.Config,
+		sshCredentialID: req.SSHCredentialID, credentialID: req.CredentialID, anonymous: req.Anonymous}
+}
+
+type heldStorage struct {
+	storage *model.DataStorage
+	held    sharingmodel.AccessPermission
+}
+
+func (s *DataStorageService) listAll(ctx context.Context, kind string) ([]model.DataStorage, error) {
 	if _, err := auth.RequirePermission(ctx, permission.StorageList); err != nil {
 		return nil, err
 	}
-	storages, err := s.storages.FindAll(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return dto.ToSCPDataStorageResponses(storages), nil
+	return s.storages.FindAll(ctx, kind)
 }
 
-// ListMine returns the caller's own storages.
-func (s *SCPDataStorageService) ListMine(ctx context.Context) ([]dto.SCPDataStorageResponse, error) {
+func (s *DataStorageService) listMine(ctx context.Context, kind string) ([]model.DataStorage, error) {
 	principal, err := auth.RequireAuthenticated(ctx)
 	if err != nil {
 		return nil, err
 	}
-	storages, err := s.storages.FindByOwnerID(ctx, principal.Name)
-	if err != nil {
-		return nil, err
-	}
-	return dto.ToSCPDataStorageResponses(storages), nil
+	return s.storages.FindByOwnerID(ctx, principal.Name, kind)
 }
 
-// ListSharedWithMe returns the storages other users have shared with the caller,
-// directly or through a group, each carrying what it grants them.
-func (s *SCPDataStorageService) ListSharedWithMe(ctx context.Context) ([]dto.SCPDataStorageResponse, error) {
+func (s *DataStorageService) listShared(ctx context.Context, kind string) ([]heldStorage, error) {
 	principal, err := auth.RequireAuthenticated(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ids, err := s.sharing.ResourceIDsSharedWith(ctx, sharingmodel.ResourceTypeSCPDataStorage, principal.Name)
+	ids, err := s.sharing.ResourceIDsSharedWith(ctx, sharingmodel.ResourceTypeDataStorage, principal.Name)
 	if err != nil {
 		return nil, err
 	}
-	storages, err := s.storages.FindByIDsExcludingOwner(ctx, ids, principal.Name)
+	storages, err := s.storages.FindByIDsExcludingOwner(ctx, ids, principal.Name, kind)
 	if err != nil {
 		return nil, err
 	}
-
-	out := make([]dto.SCPDataStorageResponse, 0, len(storages))
+	out := make([]heldStorage, 0, len(storages))
 	for i := range storages {
 		held, _, err := s.permissionOf(ctx, &storages[i])
 		if err != nil {
@@ -201,146 +219,301 @@ func (s *SCPDataStorageService) ListSharedWithMe(ctx context.Context) ([]dto.SCP
 		if held == sharingmodel.AccessPermissionNone {
 			continue
 		}
-		out = append(out, dto.ToSCPDataStorageResponseWith(&storages[i], string(held)))
+		out = append(out, heldStorage{&storages[i], held})
 	}
 	return out, nil
 }
 
-// Get returns one storage, to an admin or to anyone a share reaches.
-func (s *SCPDataStorageService) Get(ctx context.Context, id string) (*dto.SCPDataStorageResponse, error) {
-	storage, err := s.requireStorage(ctx, id)
+func (s *DataStorageService) get(ctx context.Context, id, kind string) (heldStorage, error) {
+	st, err := s.requireStorageOfKind(ctx, id, kind)
+	if err != nil {
+		return heldStorage{}, err
+	}
+	held, err := s.require(ctx, st, sharingmodel.AccessPermissionRead)
+	if err != nil {
+		return heldStorage{}, err
+	}
+	return heldStorage{st, held}, nil
+}
+
+// apply validates spec, resolves its credential and writes both onto dst with the legacy columns.
+func (s *DataStorageService) apply(ctx context.Context, tx *gorm.DB, dst *model.DataStorage, spec storageSpec, current *model.DataStorage) error {
+	driver, err := s.registry.Driver(storage.Kind(spec.kind))
+	if err != nil {
+		return httpx.BadRequest("Storage kind %s is not supported by this server", spec.kind)
+	}
+	config, err := normalizeConfig(driver, spec.config)
+	if err != nil {
+		return httpx.BadRequest("Invalid %s config: %v", spec.kind, err)
+	}
+	sshFamily := len(driver.CredentialKinds()) == 0
+
+	dst.Name = spec.name
+	dst.Kind = spec.kind
+	dst.Config = config
+	dst.SSHCredentialID, dst.SSHCredential = nil, nil
+	dst.CredentialID, dst.Credential = nil, nil
+	dst.Anonymous = false
+
+	switch {
+	case sshFamily:
+		if spec.sshCredentialID == nil || spec.credentialID != nil || spec.anonymous {
+			return httpx.BadRequest("A %s storage authenticates with an SSH credential: give sshCredentialId", spec.kind)
+		}
+		keys := s.keys.WithTx(tx)
+		var key *credmodel.SSHCredential
+		if current != nil && current.SSHCredentialID != nil && *current.SSHCredentialID == *spec.sshCredentialID {
+			key, err = keys.Find(ctx, *spec.sshCredentialID)
+		} else {
+			key, err = keys.RequireOwned(ctx, *spec.sshCredentialID)
+		}
+		if err != nil {
+			return err
+		}
+		dst.SSHCredentialID, dst.SSHCredential = &key.ID, key
+		var c model.SSHConfig
+		if err := json.Unmarshal(config, &c); err != nil {
+			return err
+		}
+		dst.HostName, dst.Port, dst.LoginUser = ptr.To(c.Host), ptr.To(c.Port), ptr.To(c.LoginUser)
+	default:
+		if spec.sshCredentialID != nil || (spec.credentialID == nil) == !spec.anonymous {
+			return httpx.BadRequest("A %s storage takes exactly one of credentialId (%v) and anonymous", spec.kind, driver.CredentialKinds())
+		}
+		if spec.credentialID != nil {
+			creds := s.creds.WithTx(tx)
+			var c *credmodel.Credential
+			if current != nil && current.CredentialID != nil && *current.CredentialID == *spec.credentialID {
+				c, err = creds.Find(ctx, *spec.credentialID)
+			} else {
+				c, err = creds.RequireOwned(ctx, *spec.credentialID, driver.CredentialKinds()...)
+			}
+			if err != nil {
+				return err
+			}
+			dst.CredentialID, dst.Credential = &c.ID, c
+		}
+		dst.Anonymous = spec.anonymous
+		dst.HostName = ptr.To(model.SentinelHost(spec.kind))
+		dst.Port = ptr.To(model.SentinelPort)
+		dst.LoginUser = ptr.To(model.SentinelLoginUser)
+	}
+	return nil
+}
+
+func normalizeConfig(driver storage.Driver, raw json.RawMessage) (json.RawMessage, error) {
+	cfg, err := driver.ParseConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	held, err := s.require(ctx, storage, sharingmodel.AccessPermissionRead)
-	if err != nil {
-		return nil, err
-	}
-	out := dto.ToSCPDataStorageResponseWith(storage, string(held))
-	return &out, nil
+	return json.Marshal(cfg)
 }
 
-// resolveKey loads the SSH credential a request names. It is not created here, so an id that
-// resolves to nothing is a 404 rather than a storage pointing at a key that does not
-// exist.
-//
-// held is the key the storage already presents, or nil on create. Assigning a key needs
-// the caller to own it; keeping the one already there does not, so a grantee with WRITE
-// can rename a storage or move its host without owning the key it stages under — and
-// still cannot point it at a key of their own.
-func (s *SCPDataStorageService) resolveKey(ctx context.Context, tx *gorm.DB, req *dto.SCPDataStorageRequest, held *string) (*credmodel.SSHCredential, error) {
-	keys := s.keys.WithTx(tx)
-	if held != nil && *held == req.SSHCredentialID {
-		return keys.Find(ctx, req.SSHCredentialID)
-	}
-	return keys.RequireOwned(ctx, req.SSHCredentialID)
+func credentialChanged(current *model.DataStorage, spec storageSpec) bool {
+	return ptr.FromOr(current.SSHCredentialID, "") != ptr.FromOr(spec.sshCredentialID, "") ||
+		ptr.FromOr(current.CredentialID, "") != ptr.FromOr(spec.credentialID, "") ||
+		current.Anonymous != spec.anonymous
 }
 
-// Create registers a storage owned by the calling user, on the host it names and under
-// an existing SSH credential.
-//
-// The owner is taken from the token, so there is no way to register a storage on
-// someone else's behalf.
-func (s *SCPDataStorageService) Create(ctx context.Context, req *dto.SCPDataStorageRequest) (*dto.SCPDataStorageResponse, error) {
+// identityChanged reports whether an update repoints a storage: its config or credential.
+func identityChanged(driver storage.Driver, current, next *model.DataStorage) bool {
+	before, err := normalizeConfig(driver, current.EffectiveConfig())
+	if err != nil || !bytes.Equal(before, next.Config) {
+		return true
+	}
+	return ptr.FromOr(current.SSHCredentialID, "") != ptr.FromOr(next.SSHCredentialID, "") ||
+		ptr.FromOr(current.CredentialID, "") != ptr.FromOr(next.CredentialID, "") ||
+		current.Anonymous != next.Anonymous
+}
+
+func (s *DataStorageService) create(ctx context.Context, spec storageSpec) (*model.DataStorage, error) {
 	principal, err := auth.RequireAuthenticated(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	var out dto.SCPDataStorageResponse
+	var out *model.DataStorage
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		storages := s.storages.WithTx(tx)
-
 		owner, err := s.users.WithTx(tx).FindByID(ctx, principal.Name)
 		if err != nil {
 			return notFoundAs(err, "No user record found for authenticated principal: %s", principal.Name)
 		}
-		key, err := s.resolveKey(ctx, tx, req, nil)
-		if err != nil {
+		st := &model.DataStorage{OwnerID: &owner.ID}
+		if err := s.apply(ctx, tx, st, spec, nil); err != nil {
 			return err
 		}
-
-		storage := &model.SCPDataStorage{
-			SSHCredentialID: &key.ID,
-			SSHCredential:   key,
-			OwnerID:         &owner.ID,
-		}
-		dto.ApplySCPDataStorageRequest(storage, req)
-		if err := storages.Save(ctx, storage); err != nil {
+		if err := s.storages.WithTx(tx).Save(ctx, st); err != nil {
 			return err
 		}
-		out = dto.ToSCPDataStorageResponseWith(storage, string(sharingmodel.AccessPermissionWrite))
+		out = st
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return out, err
 }
 
-// Update changes a storage, including which host it stages through and which account
-// and key it stages under. It needs WRITE, which a share can confer.
-//
-// The owner is deliberately left alone: re-deriving it from the caller's token would
-// hand the storage to whichever admin — or grantee — happened to issue the request.
-func (s *SCPDataStorageService) Update(ctx context.Context, id string, req *dto.SCPDataStorageRequest) (*dto.SCPDataStorageResponse, error) {
-	var out dto.SCPDataStorageResponse
+// update replaces a storage; repointing a non-SSH kind is owner-only, admins included.
+func (s *DataStorageService) update(ctx context.Context, id, kind string, spec storageSpec) (heldStorage, error) {
+	var out heldStorage
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		storages := s.storages.WithTx(tx)
-
-		storage, err := storages.FindByID(ctx, id)
-		if err != nil {
-			return notFoundAs(err, "SCP data storage not found: %s", id)
-		}
-		held, err := s.storageAccess.withTx(tx).require(ctx, storage, sharingmodel.AccessPermissionWrite)
+		access := s.storageAccess.withTx(tx)
+		current, err := access.requireStorageOfKind(ctx, id, kind)
 		if err != nil {
 			return err
 		}
-		key, err := s.resolveKey(ctx, tx, req, storage.SSHCredentialID)
+		held, _, err := access.permissionOf(ctx, current)
 		if err != nil {
 			return err
 		}
-
-		dto.ApplySCPDataStorageRequest(storage, req)
-		storage.SSHCredentialID = &key.ID
-		storage.SSHCredential = key
-		if err := storages.Save(ctx, storage); err != nil {
+		if !held.Allows(sharingmodel.AccessPermissionWrite) {
+			return httpx.Forbidden("Access denied: data storage %s is not shared with you for %s", id, sharingmodel.AccessPermissionWrite)
+		}
+		if spec.kind != current.EffectiveKind() {
+			return httpx.BadRequest("The kind of data storage %s cannot be changed", id)
+		}
+		if spec.keepRootPath {
+			spec.config = withStoredRootPath(spec.config, current)
+		}
+		principal, err := auth.RequireAuthenticated(ctx)
+		if err != nil {
 			return err
 		}
-		out = dto.ToSCPDataStorageResponseWith(storage, string(held))
+		driver, err := s.registry.Driver(storage.Kind(spec.kind))
+		ownerOnly := err == nil && len(driver.CredentialKinds()) > 0 && !current.OwnedBy(principal.Name)
+		denied := httpx.Forbidden("Access denied: only the owner of data storage %s may change its config or credential", id)
+		if ownerOnly && credentialChanged(current, spec) {
+			return denied
+		}
+		next := *current
+		if err := s.apply(ctx, tx, &next, spec, current); err != nil {
+			return err
+		}
+		if ownerOnly && identityChanged(driver, current, &next) {
+			return denied
+		}
+		if err := access.storages.Save(ctx, &next); err != nil {
+			return err
+		}
+		if before, err := normalizeConfig(driver, current.EffectiveConfig()); err != nil || !bytes.Equal(before, next.Config) {
+			if err := s.products.WithTx(tx).ForgetVerifiedOnStorage(ctx, id); err != nil {
+				return err
+			}
+		}
+		out = heldStorage{&next, held}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return out, err
 }
 
-// Delete removes a storage nothing is staged on, together with its shares.
-//
-// Products are checked first: a product's storage id carries no foreign key — it is
-// qualified by a storage *type* — so nothing at the database level would stop this
-// from orphaning them.
-func (s *SCPDataStorageService) Delete(ctx context.Context, id string) error {
-	storage, err := s.requireStorage(ctx, id)
+// withStoredRootPath returns config with the stored storage's rootPath, if it has one.
+func withStoredRootPath(config json.RawMessage, current *model.DataStorage) json.RawMessage {
+	var stored, next model.SSHConfig
+	if json.Unmarshal(current.EffectiveConfig(), &stored) != nil || stored.RootPath == "" {
+		return config
+	}
+	if json.Unmarshal(config, &next) != nil {
+		return config
+	}
+	next.RootPath = stored.RootPath
+	out, err := json.Marshal(next)
+	if err != nil {
+		return config
+	}
+	return out
+}
+
+func (s *DataStorageService) delete(ctx context.Context, id, kind string) error {
+	st, err := s.requireStorageOfKind(ctx, id, kind)
 	if err != nil {
 		return err
 	}
-	if err := s.requireControl(ctx, storage); err != nil {
+	if err := s.requireControl(ctx, st); err != nil {
 		return err
 	}
-	products, err := s.products.FindByDataStorageID(ctx, storage.ID)
+	products, err := s.products.FindByDataStorageID(ctx, st.ID)
 	if err != nil {
 		return err
 	}
 	if len(products) > 0 {
-		return httpx.Conflict("SCP data storage %s still holds %d data product(s)", storage.ID, len(products))
+		return httpx.Conflict("Data storage %s still holds %d data product(s)", st.ID, len(products))
 	}
-
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.sharing.WithTx(tx).DeleteByResources(ctx, sharingmodel.ResourceTypeSCPDataStorage, []string{storage.ID}); err != nil {
+	for _, r := range s.inUse {
+		n, err := r.CountActiveByDataStorage(ctx, st.ID)
+		if err != nil {
 			return err
 		}
-		return s.storages.WithTx(tx).Delete(ctx, storage)
+		if n > 0 {
+			return httpx.Conflict("Data storage %s is used by %d staging task(s) of a run that has not finished", st.ID, n)
+		}
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.sharing.WithTx(tx).DeleteByResources(ctx, sharingmodel.ResourceTypeDataStorage, []string{st.ID}); err != nil {
+			return err
+		}
+		return s.storages.WithTx(tx).Delete(ctx, st)
 	})
+}
+
+// List returns every storage; needs storage:list.
+func (s *DataStorageService) List(ctx context.Context) ([]dto.DataStorageResponse, error) {
+	storages, err := s.listAll(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return dto.ToDataStorageResponses(storages), nil
+}
+
+// ListMine returns the caller's own storages.
+func (s *DataStorageService) ListMine(ctx context.Context) ([]dto.DataStorageResponse, error) {
+	storages, err := s.listMine(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return dto.ToDataStorageResponses(storages), nil
+}
+
+// ListSharedWithMe returns the storages shared with the caller.
+func (s *DataStorageService) ListSharedWithMe(ctx context.Context) ([]dto.DataStorageResponse, error) {
+	held, err := s.listShared(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dto.DataStorageResponse, 0, len(held))
+	for _, h := range held {
+		out = append(out, dto.ToDataStorageResponseWith(h.storage, string(h.held)))
+	}
+	return out, nil
+}
+
+// Get returns one storage the caller may read.
+func (s *DataStorageService) Get(ctx context.Context, id string) (*dto.DataStorageResponse, error) {
+	h, err := s.get(ctx, id, "")
+	if err != nil {
+		return nil, err
+	}
+	out := dto.ToDataStorageResponseWith(h.storage, string(h.held))
+	return &out, nil
+}
+
+// Create registers a storage owned by the caller.
+func (s *DataStorageService) Create(ctx context.Context, req *dto.DataStorageRequest) (*dto.DataStorageResponse, error) {
+	st, err := s.create(ctx, specOf(req))
+	if err != nil {
+		return nil, err
+	}
+	out := dto.ToDataStorageResponseWith(st, string(sharingmodel.AccessPermissionWrite))
+	return &out, nil
+}
+
+// Update replaces a storage's name, config and credential; the kind is fixed.
+func (s *DataStorageService) Update(ctx context.Context, id string, req *dto.DataStorageRequest) (*dto.DataStorageResponse, error) {
+	h, err := s.update(ctx, id, "", specOf(req))
+	if err != nil {
+		return nil, err
+	}
+	out := dto.ToDataStorageResponseWith(h.storage, string(h.held))
+	return &out, nil
+}
+
+// Delete removes a storage that holds no products and no active staging task.
+func (s *DataStorageService) Delete(ctx context.Context, id string) error {
+	return s.delete(ctx, id, "")
 }

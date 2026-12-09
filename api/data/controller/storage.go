@@ -29,98 +29,142 @@ import (
 	"github.com/apache/airavata/api/data/service"
 )
 
-// SCPDataStorageController serves /api/v1/scp-data-storages.
-type SCPDataStorageController struct {
-	svc *service.SCPDataStorageService
+// DataStorageController serves /api/v1/data-storages and the deprecated
+// /api/v1/scp-data-storages façade over the same service.
+type DataStorageController struct {
+	svc *service.DataStorageService
 }
 
-// NewSCPDataStorageController returns a handler delegating to svc.
-func NewSCPDataStorageController(svc *service.SCPDataStorageService) *SCPDataStorageController {
-	return &SCPDataStorageController{svc: svc}
+// NewDataStorageController returns a handler delegating to svc.
+func NewDataStorageController(svc *service.DataStorageService) *DataStorageController {
+	return &DataStorageController{svc: svc}
 }
 
-// Register mounts the storage routes.
-//
-// The literal /me and /shared-with-me patterns take precedence over /{dataStorageId},
-// so neither is ever mistaken for a storage id.
-func (h *SCPDataStorageController) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/scp-data-storages", h.list)
-	mux.HandleFunc("GET /api/v1/scp-data-storages/me", h.listMine)
-	mux.HandleFunc("GET /api/v1/scp-data-storages/shared-with-me", h.listSharedWithMe)
-	mux.HandleFunc("POST /api/v1/scp-data-storages", h.create)
-	mux.HandleFunc("GET /api/v1/scp-data-storages/{dataStorageId}", h.get)
-	mux.HandleFunc("PUT /api/v1/scp-data-storages/{dataStorageId}", h.update)
-	mux.HandleFunc("DELETE /api/v1/scp-data-storages/{dataStorageId}", h.delete)
+// Register mounts both route families. /me and /shared-with-me take precedence over /{dataStorageId}.
+func (h *DataStorageController) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/data-storages", h.list)
+	mux.HandleFunc("GET /api/v1/data-storages/me", h.listMine)
+	mux.HandleFunc("GET /api/v1/data-storages/shared-with-me", h.listSharedWithMe)
+	mux.HandleFunc("POST /api/v1/data-storages", h.create)
+	mux.HandleFunc("GET /api/v1/data-storages/{dataStorageId}", h.get)
+	mux.HandleFunc("PUT /api/v1/data-storages/{dataStorageId}", h.update)
+	mux.HandleFunc("DELETE /api/v1/data-storages/{dataStorageId}", h.delete)
+
+	mux.HandleFunc("GET /api/v1/scp-data-storages", Deprecated(h.listSCP))
+	mux.HandleFunc("GET /api/v1/scp-data-storages/me", Deprecated(h.listMineSCP))
+	mux.HandleFunc("GET /api/v1/scp-data-storages/shared-with-me", Deprecated(h.listSharedWithMeSCP))
+	mux.HandleFunc("POST /api/v1/scp-data-storages", Deprecated(h.createSCP))
+	mux.HandleFunc("GET /api/v1/scp-data-storages/{dataStorageId}", Deprecated(h.getSCP))
+	mux.HandleFunc("PUT /api/v1/scp-data-storages/{dataStorageId}", Deprecated(h.updateSCP))
+	mux.HandleFunc("DELETE /api/v1/scp-data-storages/{dataStorageId}", Deprecated(h.deleteSCP))
 }
 
-func (h *SCPDataStorageController) list(w http.ResponseWriter, r *http.Request) {
-	storages, err := h.svc.List(r.Context())
+// deprecationDate is when /scp-data-storages was deprecated (RFC 9745 structured date).
+const deprecationDate = "@1795392000"
+
+// Deprecated marks a façade response (RFC 9745) and names its successor (RFC 8288).
+func Deprecated(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Deprecation", deprecationDate)
+		w.Header().Add("Link", `</api/v1/data-storages>; rel="successor-version"`)
+		next(w, r)
+	}
+}
+
+func respond[T any](w http.ResponseWriter, r *http.Request, status int, v T, err error) {
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, storages)
+	httpx.WriteJSON(w, status, v)
 }
 
-func (h *SCPDataStorageController) listMine(w http.ResponseWriter, r *http.Request) {
-	storages, err := h.svc.ListMine(r.Context())
-	if err != nil {
+func (h *DataStorageController) list(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.List(r.Context())
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) listMine(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.ListMine(r.Context())
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) listSharedWithMe(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.ListSharedWithMe(r.Context())
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) get(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.Get(r.Context(), r.PathValue("dataStorageId"))
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) create(w http.ResponseWriter, r *http.Request) {
+	var req dto.DataStorageRequest
+	if err := httpx.Bind(r, &req); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, storages)
+	out, err := h.svc.Create(r.Context(), &req)
+	respond(w, r, http.StatusCreated, out, err)
 }
 
-func (h *SCPDataStorageController) listSharedWithMe(w http.ResponseWriter, r *http.Request) {
-	storages, err := h.svc.ListSharedWithMe(r.Context())
-	if err != nil {
+func (h *DataStorageController) update(w http.ResponseWriter, r *http.Request) {
+	var req dto.DataStorageRequest
+	if err := httpx.Bind(r, &req); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, storages)
+	out, err := h.svc.Update(r.Context(), r.PathValue("dataStorageId"), &req)
+	respond(w, r, http.StatusOK, out, err)
 }
 
-func (h *SCPDataStorageController) get(w http.ResponseWriter, r *http.Request) {
-	storage, err := h.svc.Get(r.Context(), r.PathValue("dataStorageId"))
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, storage)
+func (h *DataStorageController) delete(w http.ResponseWriter, r *http.Request) {
+	err := h.svc.Delete(r.Context(), r.PathValue("dataStorageId"))
+	respond[any](w, r, http.StatusNoContent, nil, err)
 }
 
-func (h *SCPDataStorageController) create(w http.ResponseWriter, r *http.Request) {
+func (h *DataStorageController) listSCP(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.ListSCP(r.Context())
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) listMineSCP(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.ListMineSCP(r.Context())
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) listSharedWithMeSCP(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.ListSharedWithMeSCP(r.Context())
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) getSCP(w http.ResponseWriter, r *http.Request) {
+	out, err := h.svc.GetSCP(r.Context(), r.PathValue("dataStorageId"))
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *DataStorageController) createSCP(w http.ResponseWriter, r *http.Request) {
 	var req dto.SCPDataStorageRequest
 	if err := httpx.Bind(r, &req); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	storage, err := h.svc.Create(r.Context(), &req)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, storage)
+	out, err := h.svc.CreateSCP(r.Context(), &req)
+	respond(w, r, http.StatusCreated, out, err)
 }
 
-func (h *SCPDataStorageController) update(w http.ResponseWriter, r *http.Request) {
+func (h *DataStorageController) updateSCP(w http.ResponseWriter, r *http.Request) {
 	var req dto.SCPDataStorageRequest
 	if err := httpx.Bind(r, &req); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	storage, err := h.svc.Update(r.Context(), r.PathValue("dataStorageId"), &req)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, storage)
+	out, err := h.svc.UpdateSCP(r.Context(), r.PathValue("dataStorageId"), &req)
+	respond(w, r, http.StatusOK, out, err)
 }
 
-func (h *SCPDataStorageController) delete(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.Delete(r.Context(), r.PathValue("dataStorageId")); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusNoContent, nil)
+func (h *DataStorageController) deleteSCP(w http.ResponseWriter, r *http.Request) {
+	err := h.svc.DeleteSCP(r.Context(), r.PathValue("dataStorageId"))
+	respond[any](w, r, http.StatusNoContent, nil, err)
 }

@@ -24,6 +24,8 @@ import (
 	"testing"
 
 	"github.com/cschleiden/go-workflows/registry"
+
+	model "github.com/apache/airavata/api/process/model"
 )
 
 // The backend refers to a workflow or activity by name alone, so each must register,
@@ -43,5 +45,13 @@ func TestRegister(t *testing.T) {
 		if _, err := r.GetActivity(name); err != nil {
 			t.Errorf("activity %s: %v", name, err)
 		}
+	}
+}
+
+// Retries are spaced out rather than fired back to back.
+func TestRetriesWaitBetweenAttempts(t *testing.T) {
+	opts := retryOptions(model.OnFailureActionRetry, 2)
+	if opts.MaxAttempts != 3 || opts.FirstRetryInterval <= 0 {
+		t.Errorf("retry options = %+v, want 3 attempts with a wait between them", opts)
 	}
 }

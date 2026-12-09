@@ -26,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/apache/airavata/internal/auth"
+	"github.com/apache/airavata/internal/db"
 	"github.com/apache/airavata/internal/httpx"
 	"github.com/apache/airavata/internal/permission"
 
@@ -408,10 +409,14 @@ func (s *SlurmClusterConfigService) Delete(ctx context.Context, id string) error
 		return err
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.sharing.WithTx(tx).DeleteByResources(ctx, sharingmodel.ResourceTypeSlurmClusterConfig, []string{config.ID}); err != nil {
 			return err
 		}
 		return s.configs.WithTx(tx).Delete(ctx, config)
 	})
+	if db.IsForeignKeyViolation(s.db, err) {
+		return httpx.Conflict("Cluster config %s still has processes or data products and cannot be deleted", config.ID)
+	}
+	return err
 }

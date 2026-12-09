@@ -26,6 +26,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/cschleiden/go-workflows/registry"
 	workflow "github.com/cschleiden/go-workflows/workflow"
@@ -88,7 +89,7 @@ func (w *Workflows) Register(r Registrar) error {
 			return err
 		}
 	}
-	for _, a := range []workflow.Activity{w.data.CopyData, w.batch.SubmitBatchJob, w.monitoring.MonitorBatchJob, w.CompleteProcess, w.RecordWorkflowStatus} {
+	for _, a := range []workflow.Activity{w.data.CopyData, w.batch.SubmitBatchJob, w.monitoring.MonitorBatchJob, w.CompleteProcess, w.RecordWorkflowStatus, w.FailProcess} {
 		if err := r.RegisterActivity(a); err != nil {
 			return err
 		}
@@ -253,6 +254,9 @@ func (w *Workflows) handleBatchJobSubmission(ctx workflow.Context, processID str
 	return nil
 }
 
+// retryInterval spaces retries so a transient outage has time to clear.
+const retryInterval = 30 * time.Second
+
 func retryOptions(onFailure model.OnFailureAction, retryCount int) workflow.RetryOptions {
 	opts := workflow.RetryOptions{MaxAttempts: 1}
 	if onFailure != model.OnFailureActionRetry {
@@ -261,5 +265,6 @@ func retryOptions(onFailure model.OnFailureAction, retryCount int) workflow.Retr
 	// retryCount counts retries, so the first run is one attempt on top of it.
 	opts.MaxAttempts = 1 + retryCount
 	opts.BackoffCoefficient = workflow.DefaultRetryOptions.BackoffCoefficient
+	opts.FirstRetryInterval = retryInterval
 	return opts
 }

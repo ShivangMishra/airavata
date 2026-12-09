@@ -199,3 +199,53 @@ func TestDashboardDir(t *testing.T) {
 		t.Errorf("DashboardDir = %q, want empty when disabled", cfg.DashboardDir)
 	}
 }
+
+func TestS3WriteBuffer(t *testing.T) {
+	isolate(t)
+	t.Setenv("AIRAVATA_ROOT_ACCOUNT_ENABLED", "true")
+	t.Setenv("AIRAVATA_S3_WRITE_BUFFER_BYTES", "")
+	if cfg, err := load(); err != nil || cfg.Transfer.S3WriteBufferBytes != 512<<20 {
+		t.Fatalf("default = %v, %v; want 512 MiB", cfg.Transfer.S3WriteBufferBytes, err)
+	}
+	t.Setenv("AIRAVATA_S3_WRITE_BUFFER_BYTES", "2147483648")
+	if cfg, err := load(); err != nil || cfg.Transfer.S3WriteBufferBytes != 2<<30 {
+		t.Fatalf("override = %v, %v; want 2 GiB", cfg.Transfer.S3WriteBufferBytes, err)
+	}
+	t.Setenv("AIRAVATA_S3_WRITE_BUFFER_BYTES", "1048576")
+	if _, err := load(); err == nil {
+		t.Error("a buffer smaller than one streamed part was accepted")
+	}
+}
+
+func TestS3MultipartSettings(t *testing.T) {
+	isolate(t)
+	t.Setenv("AIRAVATA_ROOT_ACCOUNT_ENABLED", "true")
+	for _, k := range []string{"AIRAVATA_S3_WRITE_BUFFER_BYTES", "AIRAVATA_S3_MULTIPART_THRESHOLD_BYTES", "AIRAVATA_S3_PART_BYTES", "AIRAVATA_S3_PART_CONCURRENCY"} {
+		t.Setenv(k, "")
+	}
+	cfg, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tc := cfg.Transfer; tc.S3MultipartThresholdBytes != 64<<20 || tc.S3PartBytes != 8<<20 || tc.S3PartConcurrency != 5 {
+		t.Errorf("defaults = %d, %d, %d; want 64 MiB, 8 MiB, 5", tc.S3MultipartThresholdBytes, tc.S3PartBytes, tc.S3PartConcurrency)
+	}
+	t.Setenv("AIRAVATA_S3_PART_BYTES", "67108864")
+	t.Setenv("AIRAVATA_S3_PART_CONCURRENCY", "10")
+	if cfg, err := load(); err != nil || cfg.Transfer.S3PartBytes != 64<<20 || cfg.Transfer.S3PartConcurrency != 10 {
+		t.Errorf("overrides = %+v, %v", cfg.Transfer, err)
+	}
+	for k, v := range map[string]string{
+		"AIRAVATA_S3_PART_BYTES":                "1048576",
+		"AIRAVATA_S3_MULTIPART_THRESHOLD_BYTES": "6442450944",
+		"AIRAVATA_S3_PART_CONCURRENCY":          "0",
+		"AIRAVATA_S3_WRITE_BUFFER_BYTES":        "67108864",
+	} {
+		t.Run(k, func(t *testing.T) {
+			t.Setenv(k, v)
+			if _, err := load(); err == nil {
+				t.Errorf("%s=%s was accepted", k, v)
+			}
+		})
+	}
+}

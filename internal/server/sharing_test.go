@@ -50,7 +50,7 @@ func TestSharingIsUniformAcrossResources(t *testing.T) {
 		wantType sharingmodel.ResourceType
 		id       string
 	}{
-		{"/api/v1/scp-data-storages/" + storageID, sharingmodel.ResourceTypeSCPDataStorage, storageID},
+		{"/api/v1/scp-data-storages/" + storageID, sharingmodel.ResourceTypeDataStorage, storageID},
 		{"/api/v1/data-products/" + productID, sharingmodel.ResourceTypeDataProduct, productID},
 		{"/api/v1/virtual-data-directories/" + directoryID, sharingmodel.ResourceTypeVirtualDataDirectory, directoryID},
 		{"/api/v1/slurm-cluster-configs/" + configID, sharingmodel.ResourceTypeSlurmClusterConfig, configID},

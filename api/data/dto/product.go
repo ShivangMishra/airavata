@@ -49,23 +49,21 @@ func (r *DataProductRequest) Validate() []httpx.FieldError {
 	c.NotBlankPtr("path", "Path cannot be blank", r.Path)
 	c.NotBlank("dataStorageId", "Data storage id cannot be blank", r.DataStorageID)
 	if r.DataStorageType != nil && !r.DataStorageType.Valid() {
-		c.Add("dataStorageType", "Data storage type must be SCP")
+		c.Add("dataStorageType", "Data storage type must be a storage kind")
 	}
 	return c.Fields()
 }
 
-// StorageType returns the requested storage type, defaulting to SCP — the only kind
-// there is so far, and the only kind dataStorageId can resolve against.
-func (r *DataProductRequest) StorageType() model.DataStorageType {
-	if r.DataStorageType == nil {
-		return model.DataStorageTypeSCP
-	}
-	return *r.DataStorageType
-}
-
 // ApplyDataProductRequest copies the mutable fields of a request onto an entity. The
 // owner, the provision status and the creation time are never written from a request.
-func ApplyDataProductRequest(dst *model.DataProduct, src *DataProductRequest) {
+func ApplyDataProductRequest(dst *model.DataProduct, src *DataProductRequest, storageType model.DataStorageType) {
+	isFile := dst.IsFile
+	if src.IsFile != nil {
+		isFile = *src.IsFile
+	}
+	if isFile != dst.IsFile || !sameString(dst.Path, src.Path) || !sameString(dst.DataStorageID, &src.DataStorageID) {
+		dst.SizeBytes, dst.Checksum, dst.VersionID, dst.VerifiedAt = nil, nil, nil, nil
+	}
 	dst.DataName = src.DataName
 	dst.DataDescription = src.DataDescription
 	if src.IsFile != nil {
@@ -73,7 +71,12 @@ func ApplyDataProductRequest(dst *model.DataProduct, src *DataProductRequest) {
 	}
 	dst.Path = src.Path
 	dst.DataStorageID = &src.DataStorageID
-	dst.DataStorageType = src.StorageType()
+	dst.DataStorageType = storageType
+	dst.ComputeConfigID = nil
+}
+
+func sameString(a, b *string) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
 // DataProductResponse is the read model for a registered dataset.
@@ -91,7 +94,14 @@ type DataProductResponse struct {
 	OwnerID         *string                `json:"ownerId"`
 	DataStorageID   *string                `json:"dataStorageId"`
 	DataStorageType model.DataStorageType  `json:"dataStorageType"`
+	ComputeConfigID *string                `json:"computeConfigId,omitempty"`
 	CreatedAt       int64                  `json:"createdAt"`
+
+	// Server-maintained: what an upload, a stage-out or a verification last proved.
+	SizeBytes  *int64  `json:"sizeBytes,omitempty"`
+	Checksum   *string `json:"checksum,omitempty"`
+	VersionID  *string `json:"versionId,omitempty"`
+	VerifiedAt *int64  `json:"verifiedAt,omitempty"`
 
 	Permission *string `json:"permission,omitempty"`
 }
@@ -107,6 +117,11 @@ func ToDataProductResponse(p *model.DataProduct) DataProductResponse {
 		OwnerID:         p.OwnerID,
 		DataStorageID:   p.DataStorageID,
 		DataStorageType: p.DataStorageType,
+		ComputeConfigID: p.InPlaceConfigID(),
+		SizeBytes:       p.SizeBytes,
+		Checksum:        p.Checksum,
+		VersionID:       p.VersionID,
+		VerifiedAt:      p.VerifiedAt,
 		CreatedAt:       p.CreatedAt,
 	}
 }

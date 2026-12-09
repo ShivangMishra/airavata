@@ -91,16 +91,51 @@ func (r *DataProductRepository) FindByIDsExcludingOwner(ctx context.Context, ids
 	return out, err
 }
 
+// ForgetVerifiedOnStorage clears what transfers verified on every product of a storage
+// that now points somewhere else.
+func (r *DataProductRepository) ForgetVerifiedOnStorage(ctx context.Context, storageID string) error {
+	return r.db.WithContext(ctx).Model(&model.DataProduct{}).
+		Where("data_storage_id = ? AND data_storage_type <> ?", storageID, model.DataStorageTypeHPC).
+		Updates(map[string]any{"size_bytes": nil, "checksum": nil, "version_id": nil, "verified_at": nil}).Error
+}
+
 // Save inserts or updates a product.
 func (r *DataProductRepository) Save(ctx context.Context, p *model.DataProduct) error {
 	return r.db.WithContext(ctx).Save(p).Error
 }
 
-// DeleteByLocation removes the products registered at one path on one storage.
-func (r *DataProductRepository) DeleteByLocation(ctx context.Context, storageID string, storageType model.DataStorageType, path string) error {
-	return r.db.WithContext(ctx).
-		Where("data_storage_id = ? AND data_storage_type = ? AND path = ?", storageID, storageType, path).
-		Delete(&model.DataProduct{}).Error
+// RecordVerified writes what a transfer verified, only while the row still names p's storage, path and kind.
+func (r *DataProductRepository) RecordVerified(ctx context.Context, p *model.DataProduct) (bool, error) {
+	q := r.db.WithContext(ctx).Model(&model.DataProduct{}).
+		Where("data_id = ? AND is_file = ? AND data_storage_type = ?", p.ID, p.IsFile, p.DataStorageType)
+	q = whereEqual(q, "data_storage_id", p.DataStorageID)
+	q = whereEqual(q, "compute_config_id", p.ComputeConfigID)
+	q = whereEqual(q, "path", p.Path)
+	res := q.Updates(map[string]any{
+		"provision_status": p.ProvisionStatus,
+		"size_bytes":       p.SizeBytes,
+		"checksum":         p.Checksum,
+		"version_id":       p.VersionID,
+		"verified_at":      p.VerifiedAt,
+	})
+	return res.RowsAffected == 1, res.Error
+}
+
+func whereEqual(q *gorm.DB, column string, v *string) *gorm.DB {
+	if v == nil {
+		return q.Where(column + " IS NULL")
+	}
+	return q.Where(column+" = ?", *v)
+}
+
+// DeleteUnmoved removes p only while it still names the storage, type and path it was read with.
+func (r *DataProductRepository) DeleteUnmoved(ctx context.Context, p *model.DataProduct) (bool, error) {
+	q := r.db.WithContext(ctx).Where("data_id = ? AND data_storage_type = ?", p.ID, p.DataStorageType)
+	q = whereEqual(q, "data_storage_id", p.DataStorageID)
+	q = whereEqual(q, "compute_config_id", p.ComputeConfigID)
+	q = whereEqual(q, "path", p.Path)
+	res := q.Delete(&model.DataProduct{})
+	return res.RowsAffected == 1, res.Error
 }
 
 // Delete removes a product.

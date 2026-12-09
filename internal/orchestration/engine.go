@@ -38,7 +38,6 @@ import (
 
 	applicationrepo "github.com/apache/airavata/api/application/repository"
 	computerepo "github.com/apache/airavata/api/compute/repository"
-	datastorerepo "github.com/apache/airavata/api/data/repository"
 	model "github.com/apache/airavata/api/process/model"
 	processrepo "github.com/apache/airavata/api/process/repository"
 	"github.com/apache/airavata/internal/orchestration/execution"
@@ -64,8 +63,7 @@ type ExecutionEngine struct {
 func NewExecutionEngine(dataStagingTasks *processrepo.DataStagingTaskRepository,
 	jobSubmissionTasks *processrepo.JobSubmissionTaskRepository,
 	jobMonitoringTasks *processrepo.JobMonitoringTaskRepository,
-	dataProducts *datastorerepo.DataProductRepository,
-	scpStorages *datastorerepo.SCPDataStorageRepository,
+	dataTasks *data.Tasks,
 	slurmClusterConfigs *computerepo.SlurmClusterConfigRepository,
 	processes *processrepo.ProcessRepository,
 	batchDeployments *applicationrepo.BatchDeploymentRepository,
@@ -90,8 +88,8 @@ func NewExecutionEngine(dataStagingTasks *processrepo.DataStagingTaskRepository,
 
 	return &ExecutionEngine{
 		workflows: workflows.New(
-			data.New(processes, dataStagingTasks, dataProducts, scpStorages, slurmClusterConfigs, sshContext, tracker),
-			batch.New(processes, jobSubmissionTasks, slurmClusterConfigs, batchDeployments, templates, batchStatus, sshContext, tracker, links),
+			dataTasks,
+			batch.New(processes, jobSubmissionTasks, dataStagingTasks, slurmClusterConfigs, batchDeployments, templates, batchStatus, sshContext, tracker, links),
 			monitoring.New(processes, jobMonitoringTasks, tracker),
 			dataStagingTasks, jobSubmissionTasks, jobMonitoringTasks, processStatus,
 			processWorkflows,
@@ -203,11 +201,6 @@ func (w *ExecutionEngine) HandleBatchJobEmailResponse(ctx context.Context, email
 }
 
 var ErrNoWorkflowBackend = errors.New("execution engine was built without a workflow backend")
-
-func (w *ExecutionEngine) LaunchBatchJobSubmission(ctx context.Context, processID string) (string, error) {
-	workflowID := uuid.NewString()
-	return workflowID, w.LaunchWorkflow(ctx, workflowID, processID, model.ProcessWorkflowTypeBatchJobSubmission)
-}
 
 func (w *ExecutionEngine) LaunchBatchJobCompletion(ctx context.Context, processID string) (string, error) {
 	workflowID := uuid.NewString()

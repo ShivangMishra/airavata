@@ -26,16 +26,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path"
-	"path/filepath"
+	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/apache/airavata/internal/auth"
 	"github.com/apache/airavata/internal/httpx"
+	"github.com/apache/airavata/internal/storage"
+	"github.com/apache/airavata/internal/storage/transfer"
 
-	computerepo "github.com/apache/airavata/api/compute/repository"
-	credmodel "github.com/apache/airavata/api/credentials/model"
 	dto "github.com/apache/airavata/api/data/dto"
 	model "github.com/apache/airavata/api/data/model"
 	"github.com/apache/airavata/api/data/repository"
@@ -45,21 +45,6 @@ import (
 	sharingsvc "github.com/apache/airavata/api/sharing/service"
 )
 
-// Endpoint is the host and account one transfer runs against.
-type Endpoint struct {
-	Host      string
-	Port      int
-	LoginUser string
-	Key       credmodel.SSHCredential
-}
-
-// Transport moves a single file between this server and the host an Endpoint names.
-type Transport interface {
-	Download(ctx context.Context, ep Endpoint, remotePath, localPath string) error
-	Upload(ctx context.Context, ep Endpoint, localPath, remotePath string) error
-	MakeDirectory(ctx context.Context, ep Endpoint, remoteDir string) error
-}
-
 // Download is the handle a caller streams a product's bytes from.
 type Download struct {
 	FileName string
@@ -68,36 +53,31 @@ type Download struct {
 	io.ReadCloser
 }
 
-type stagedFile struct {
-	*os.File
-	dir string
-}
-
-func (f *stagedFile) Close() error {
-	err := f.File.Close()
-	if rmErr := os.RemoveAll(f.dir); err == nil {
-		err = rmErr
-	}
-	return err
-}
-
+// DataTransferService moves a product's bytes between a client and its storage. Bytes
+// stream through the server; nothing is staged on its disk except an upload of unknown
+// size to a storage that needs the size first (the copy engine's bounded spool).
 type DataTransferService struct {
 	productAccess
-	db        *gorm.DB
-	storages  *repository.SCPDataStorageRepository
-	clusters  *computerepo.SlurmClusterConfigRepository
-	transport Transport
+	db         *gorm.DB
+	storages   *repository.DataStorageRepository
+	principals Principals
+	opener     *StorageOpener
+	engine     *transfer.Engine
+	// maxUpload caps one upload through the server; 0 is unlimited.
+	maxUpload int64
 }
 
-// NewDataTransferService returns a transfer service moving bytes through transport.
+// NewDataTransferService returns a transfer service.
 func NewDataTransferService(
 	db *gorm.DB,
 	products *repository.DataProductRepository,
+	storages *repository.DataStorageRepository,
 	sharing *sharingrepo.Repository,
-	storages *repository.SCPDataStorageRepository,
-	clusters *computerepo.SlurmClusterConfigRepository,
 	members *iamrepo.GroupMemberRepository,
-	transport Transport,
+	principals Principals,
+	opener *StorageOpener,
+	engine *transfer.Engine,
+	maxUploadBytes int64,
 ) *DataTransferService {
 	return &DataTransferService{
 		productAccess: productAccess{
@@ -105,14 +85,21 @@ func NewDataTransferService(
 			products: products,
 			sharing:  sharing,
 		},
-		db:        db,
-		storages:  storages,
-		clusters:  clusters,
-		transport: transport,
+		db:         db,
+		storages:   storages,
+		principals: principals,
+		opener:     opener,
+		engine:     engine,
+		maxUpload:  maxUploadBytes,
 	}
 }
 
-// Download stages the product's remote file locally and returns a handle to it.
+// requireContentWritable refuses a write to a storage that neither the caller nor the product's owner may write.
+func (s *DataTransferService) requireContentWritable(ctx context.Context, product *model.DataProduct) error {
+	return requireContentWritable(ctx, storageAccess{access: s.access, storages: s.storages, sharing: s.sharing}, s.principals, product)
+}
+
+// Download opens a stream of the product's content.
 func (s *DataTransferService) Download(ctx context.Context, id string) (*Download, error) {
 	product, err := s.requireProduct(ctx, id)
 	if err != nil {
@@ -121,45 +108,34 @@ func (s *DataTransferService) Download(ctx context.Context, id string) (*Downloa
 	if _, _, err := s.require(ctx, product, sharingmodel.AccessPermissionRead); err != nil {
 		return nil, err
 	}
-	remotePath, ep, err := s.locate(ctx, product)
+	st, p, err := s.openFile(ctx, product)
 	if err != nil {
 		return nil, err
 	}
-
-	dir, err := os.MkdirTemp("", "airavata-download-")
+	r, info, err := st.NewReader(ctx, p, storage.ReadOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("creating staging directory for data product %s: %w", product.ID, err)
+		st.Close()
+		return nil, StorageError(err, "Could not read data product %s", product.ID)
 	}
-	// Everything from here to the handed-back handle has to clean the directory up
-	// itself: nothing else knows about it yet.
-	staged := filepath.Join(dir, "content")
-
-	if err := s.transport.Download(ctx, ep, remotePath, staged); err != nil {
-		os.RemoveAll(dir)
-		return nil, upstream(err, "Could not read data product %s from %s", product.ID, ep.Host)
-	}
-
-	file, err := os.Open(staged)
-	if err != nil {
-		os.RemoveAll(dir)
-		return nil, fmt.Errorf("opening staged copy of data product %s: %w", product.ID, err)
-	}
-	info, err := file.Stat()
-	if err != nil {
-		file.Close()
-		os.RemoveAll(dir)
-		return nil, fmt.Errorf("sizing staged copy of data product %s: %w", product.ID, err)
-	}
-
-	return &Download{
-		FileName:   path.Base(remotePath),
-		Size:       info.Size(),
-		ReadCloser: &stagedFile{File: file, dir: dir},
-	}, nil
+	return &Download{FileName: path.Base(p), Size: info.Size, ReadCloser: &storeReader{ReadCloser: r, store: st}}, nil
 }
 
-// Upload writes content to the product's remote path, replacing whatever was there.
-func (s *DataTransferService) Upload(ctx context.Context, id string, content io.Reader) (*dto.DataProductResponse, error) {
+type storeReader struct {
+	io.ReadCloser
+	store storage.Store
+}
+
+func (r *storeReader) Close() error {
+	err := r.ReadCloser.Close()
+	if cerr := r.store.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// Upload writes content to the product's path, replacing whatever was there only once
+// every byte has arrived. size is the body's length, or -1 when unknown.
+func (s *DataTransferService) Upload(ctx context.Context, id string, content io.Reader, size int64) (*dto.DataProductResponse, error) {
 	product, err := s.requireProduct(ctx, id)
 	if err != nil {
 		return nil, err
@@ -168,136 +144,101 @@ func (s *DataTransferService) Upload(ctx context.Context, id string, content io.
 	if err != nil {
 		return nil, err
 	}
-	remotePath, ep, err := s.locate(ctx, product)
-	if err != nil {
+	if err := s.requireContentWritable(ctx, product); err != nil {
 		return nil, err
 	}
-
-	staged, cleanup, err := stage(content, product.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-
-	// The parent directory is created first for the same reason a staging task creates
-	// it: a product may name a path under a directory that no run has made yet, and
-	// scp will not make it.
-	if remoteDir := path.Dir(remotePath); remoteDir != "." && remoteDir != "/" {
-		if err := s.transport.MakeDirectory(ctx, ep, remoteDir); err != nil {
-			return nil, upstream(err, "Could not create %s on %s for data product %s", remoteDir, ep.Host, product.ID)
+	if s.maxUpload > 0 {
+		if size > s.maxUpload {
+			return nil, uploadBodyError(&http.MaxBytesError{Limit: s.maxUpload})
 		}
+		content = http.MaxBytesReader(nil, io.NopCloser(content), s.maxUpload)
 	}
-	if err := s.transport.Upload(ctx, ep, staged, remotePath); err != nil {
-		return nil, upstream(err, "Could not write data product %s to %s", product.ID, ep.Host)
+	st, p, err := s.openFile(ctx, product)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	body := &bodyReader{r: content}
+	res, err := s.engine.Upload(ctx, body, size, st, p)
+	if err != nil {
+		if body.err != nil {
+			return nil, uploadBodyError(body.err)
+		}
+		return nil, StorageError(err, "Could not write data product %s", product.ID)
 	}
 
 	provisioned := model.ProvisionStatusProvisioned
+	now := time.Now().UnixMilli()
 	product.ProvisionStatus = &provisioned
-	if err := s.products.Save(ctx, product); err != nil {
+	product.SizeBytes, product.VerifiedAt = &res.Bytes, &now
+	product.Checksum = optional(res.Checksum())
+	product.VersionID = optional(res.Destination.VersionID)
+	if err := s.recordVerified(ctx, product); err != nil {
 		return nil, err
 	}
-
 	out := dto.ToDataProductResponseWith(product, string(held))
 	return &out, nil
 }
 
-// stage writes content to a temporary file and returns its path with the function that
-// removes it.
-func stage(content io.Reader, productID string) (string, func(), error) {
-	file, err := os.CreateTemp("", "airavata-upload-")
+// recordVerified refuses to write over a product renamed, re-pointed or deleted during the transfer.
+func (s *DataTransferService) recordVerified(ctx context.Context, p *model.DataProduct) error {
+	ok, err := s.products.RecordVerified(ctx, p)
 	if err != nil {
-		return "", nil, fmt.Errorf("creating staging file for data product %s: %w", productID, err)
+		return err
 	}
-	name := file.Name()
-	cleanup := func() {
-		file.Close()
-		os.Remove(name)
+	if !ok {
+		return httpx.Conflict("Data product %s changed during the transfer; its record was not updated", p.ID)
 	}
-
-	if _, err := io.Copy(file, content); err != nil {
-		cleanup()
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			return "", nil, &httpx.Error{
-				Status:  http.StatusRequestEntityTooLarge,
-				Message: fmt.Sprintf("Uploaded content exceeds the %d byte limit", tooLarge.Limit),
-				Err:     err,
-			}
-		}
-		return "", nil, httpx.BadRequest("Could not read the uploaded content: %v", err)
-	}
-	if err := file.Close(); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("closing staging file for data product %s: %w", productID, err)
-	}
-	return name, cleanup, nil
+	return nil
 }
 
-func (s *DataTransferService) locate(ctx context.Context, product *model.DataProduct) (string, Endpoint, error) {
-	var ep Endpoint
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
 
+// bodyReader remembers a failure to read the client's body, which is the request's
+// fault rather than the storage's.
+type bodyReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *bodyReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.err = err
+	}
+	return n, err
+}
+
+func uploadBodyError(err error) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return &httpx.Error{
+			Status:  http.StatusRequestEntityTooLarge,
+			Message: fmt.Sprintf("Uploaded content exceeds the %d byte limit", tooLarge.Limit),
+			Err:     err,
+		}
+	}
+	if t, ok := transfer.IsTooLarge(err); ok {
+		return &httpx.Error{Status: http.StatusRequestEntityTooLarge, Message: "Uploaded content: " + t.Error(), Err: err}
+	}
+	return httpx.BadRequest("Could not read the uploaded content: %v", err)
+}
+
+// openFile opens the store of a file product, acting for the caller.
+func (s *DataTransferService) openFile(ctx context.Context, product *model.DataProduct) (storage.Store, string, error) {
 	if !product.IsFile {
-		return "", ep, httpx.BadRequest(
+		return nil, "", httpx.BadRequest(
 			"Data product %s is a directory: only a file data product can be uploaded or downloaded", product.ID)
 	}
-	if product.Path == nil || *product.Path == "" {
-		return "", ep, httpx.Conflict("Data product %s names no path to transfer", product.ID)
-	}
-	if product.DataStorageID == nil {
-		return "", ep, httpx.Conflict("Data product %s names no storage to transfer through", product.ID)
-	}
-
-	// A product on HPC storage — an output tracked in place — is reached through the
-	// cluster config the run submitted under, which its storage id names.
-	if product.DataStorageType == model.DataStorageTypeHPC {
-		config, err := s.clusters.FindByID(ctx, *product.DataStorageID)
-		if err != nil {
-			return "", ep, notFoundAs(err, "Slurm cluster config not found: %s", *product.DataStorageID)
-		}
-		if config.SlurmCluster == nil || config.SSHCredential == nil {
-			return "", ep, httpx.Conflict(
-				"Slurm cluster config %s is missing the cluster or key a transfer needs", config.ID)
-		}
-		port := config.SlurmCluster.HeadnodePort
-		if port == 0 {
-			port = 22
-		}
-		return *product.Path, Endpoint{
-			Host:      config.SlurmCluster.HeadnodeHost,
-			Port:      port,
-			LoginUser: config.LoginUser,
-			Key:       *config.SSHCredential,
-		}, nil
-	}
-
-	storage, err := s.storages.FindByID(ctx, *product.DataStorageID)
+	principal, err := auth.RequireAuthenticated(ctx)
 	if err != nil {
-		return "", ep, notFoundAs(err, "SCP data storage not found: %s", *product.DataStorageID)
+		return nil, "", err
 	}
-	if storage.HostName == nil || storage.LoginUser == nil || storage.SSHCredential == nil {
-		return "", ep, httpx.Conflict(
-			"SCP data storage %s is missing the host, login user or key a transfer needs", storage.ID)
-	}
-
-	port := 22
-	if storage.Port != nil && *storage.Port != 0 {
-		port = *storage.Port
-	}
-	return *product.Path, Endpoint{
-		Host:      *storage.HostName,
-		Port:      port,
-		LoginUser: *storage.LoginUser,
-		Key:       *storage.SSHCredential,
-	}, nil
-}
-
-// upstream reports a failure of the host a transfer ran against rather than of the
-// request. The cause is wrapped rather than written into the message: an SSH failure
-// names internal state, and the handler logs anything at 500 or above.
-func upstream(err error, format string, args ...any) *httpx.Error {
-	return &httpx.Error{
-		Status:  http.StatusBadGateway,
-		Message: fmt.Sprintf(format, args...),
-		Err:     err,
-	}
+	return s.opener.OpenProduct(ctx, product, principal.Name)
 }

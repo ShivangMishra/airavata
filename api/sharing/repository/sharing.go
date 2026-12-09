@@ -55,7 +55,7 @@ func (r *Repository) WithTx(tx *gorm.DB) *Repository {
 func (r *Repository) FindByResource(ctx context.Context, resourceType model.ResourceType, resourceID string) ([]model.Sharing, error) {
 	var out []model.Sharing
 	err := r.db.WithContext(ctx).
-		Where("resource_type = ? AND resource_id = ?", resourceType, resourceID).
+		Where("resource_type IN ? AND resource_id = ?", resourceType.Aliases(), resourceID).
 		Find(&out).Error
 	return out, err
 }
@@ -70,7 +70,7 @@ func (r *Repository) FindByResources(ctx context.Context, resourceType model.Res
 	}
 	var out []model.Sharing
 	err := r.db.WithContext(ctx).
-		Where("resource_type = ? AND resource_id IN ?", resourceType, resourceIDs).
+		Where("resource_type IN ? AND resource_id IN ?", resourceType.Aliases(), resourceIDs).
 		Find(&out).Error
 	return out, err
 }
@@ -82,8 +82,8 @@ func (r *Repository) FindByResources(ctx context.Context, resourceType model.Res
 func (r *Repository) FindByID(ctx context.Context, resourceType model.ResourceType, resourceID, sharingID string) (*model.Sharing, error) {
 	var out model.Sharing
 	err := r.db.WithContext(ctx).First(&out,
-		"resource_sharing_id = ? AND resource_type = ? AND resource_id = ?",
-		sharingID, resourceType, resourceID).Error
+		"resource_sharing_id = ? AND resource_type IN ? AND resource_id = ?",
+		sharingID, resourceType.Aliases(), resourceID).Error
 	if err != nil {
 		return nil, err
 	}
@@ -95,8 +95,8 @@ func (r *Repository) FindByID(ctx context.Context, resourceType model.ResourceTy
 func (r *Repository) FindByPrincipal(ctx context.Context, resourceType model.ResourceType, resourceID string, principalType model.PrincipalType, principalID string) (*model.Sharing, error) {
 	var out model.Sharing
 	err := r.db.WithContext(ctx).First(&out,
-		"resource_type = ? AND resource_id = ? AND principal_type = ? AND principal_id = ?",
-		resourceType, resourceID, principalType, principalID).Error
+		"resource_type IN ? AND resource_id = ? AND principal_type = ? AND principal_id = ?",
+		resourceType.Aliases(), resourceID, principalType, principalID).Error
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (r *Repository) ResourceIDsSharedWith(ctx context.Context, resourceType mod
 
 	var out []string
 	err := r.db.WithContext(ctx).Model(&model.Sharing{}).
-		Where("resource_type = ?", resourceType).
+		Where("resource_type IN ?", resourceType.Aliases()).
 		Where(
 			r.db.Where("principal_type = ? AND principal_id = ?", model.PrincipalTypeUser, userID).
 				Or("principal_type = ? AND principal_id IN (?)", model.PrincipalTypeGroup, activeGroups),
@@ -147,7 +147,7 @@ func (r *Repository) DeleteByResources(ctx context.Context, resourceType model.R
 		return nil
 	}
 	return r.db.WithContext(ctx).
-		Where("resource_type = ? AND resource_id IN ?", resourceType, resourceIDs).
+		Where("resource_type IN ? AND resource_id IN ?", resourceType.Aliases(), resourceIDs).
 		Delete(&model.Sharing{}).Error
 }
 

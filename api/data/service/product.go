@@ -22,6 +22,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -29,6 +31,8 @@ import (
 	"github.com/apache/airavata/internal/auth"
 	"github.com/apache/airavata/internal/httpx"
 	"github.com/apache/airavata/internal/permission"
+	"github.com/apache/airavata/internal/ptr"
+	storagespi "github.com/apache/airavata/internal/storage"
 
 	dto "github.com/apache/airavata/api/data/dto"
 	model "github.com/apache/airavata/api/data/model"
@@ -106,9 +110,19 @@ func (a productAccess) requireControl(ctx context.Context, product *model.DataPr
 // products that were never shared with them.
 type DataProductService struct {
 	productAccess
-	db       *gorm.DB
-	storages *repository.SCPDataStorageRepository
-	users    *iamrepo.UserRepository
+	db         *gorm.DB
+	storages   *repository.DataStorageRepository
+	users      *iamrepo.UserRepository
+	registry   *storagespi.Registry
+	principals Principals
+	inUse      []StagingReferrer
+}
+
+// StagingReferrer counts staging tasks of unfinished runs that use a product or a
+// storage. Deleting either while a run is using it is refused.
+type StagingReferrer interface {
+	CountActiveByDataProduct(ctx context.Context, productID, locationID, path string) (int64, error)
+	CountActiveByDataStorage(ctx context.Context, storageID string) (int64, error)
 }
 
 // NewDataProductService returns a data product service.
@@ -116,9 +130,12 @@ func NewDataProductService(
 	db *gorm.DB,
 	products *repository.DataProductRepository,
 	sharing *sharingrepo.Repository,
-	storages *repository.SCPDataStorageRepository,
+	storages *repository.DataStorageRepository,
 	users *iamrepo.UserRepository,
 	members *iamrepo.GroupMemberRepository,
+	registry *storagespi.Registry,
+	principals Principals,
+	inUse ...StagingReferrer,
 ) *DataProductService {
 	return &DataProductService{
 		productAccess: productAccess{
@@ -126,10 +143,23 @@ func NewDataProductService(
 			products: products,
 			sharing:  sharing,
 		},
-		db:       db,
-		storages: storages,
-		users:    users,
+		db:         db,
+		storages:   storages,
+		users:      users,
+		registry:   registry,
+		principals: principals,
+		inUse:      inUse,
 	}
+}
+
+// RequireContentWritable refuses, for a run about to write product id, a storage that
+// neither the caller nor the product's owner may write.
+func (s *DataProductService) RequireContentWritable(ctx context.Context, id string) error {
+	product, err := s.requireProduct(ctx, id)
+	if err != nil {
+		return err
+	}
+	return requireContentWritable(ctx, storageAccess{access: s.access, storages: s.storages, sharing: s.sharing}, s.principals, product)
 }
 
 // List returns every product across every owner. Needs dataproduct:list — it names who holds what
@@ -155,7 +185,11 @@ func (s *DataProductService) ListMine(ctx context.Context) ([]dto.DataProductRes
 	if err != nil {
 		return nil, err
 	}
-	return dto.ToDataProductResponses(products), nil
+	out := make([]dto.DataProductResponse, 0, len(products))
+	for i := range products {
+		out = append(out, dto.ToDataProductResponseWith(&products[i], string(sharingmodel.AccessPermissionWrite)))
+	}
+	return out, nil
 }
 
 // ListSharedWithMe returns the products other users have shared with the caller,
@@ -223,7 +257,8 @@ func (s *DataProductService) Create(ctx context.Context, req *dto.DataProductReq
 		if err != nil {
 			return notFoundAs(err, "No user record found for authenticated principal: %s", principal.Name)
 		}
-		if err := s.resolveReferences(ctx, tx, req); err != nil {
+		storageType, err := s.resolveReferences(ctx, tx, req, nil)
+		if err != nil {
 			return err
 		}
 
@@ -233,7 +268,7 @@ func (s *DataProductService) Create(ctx context.Context, req *dto.DataProductReq
 			ProvisionStatus: &status,
 			CreatedAt:       time.Now().UnixMilli(),
 		}
-		dto.ApplyDataProductRequest(product, req)
+		dto.ApplyDataProductRequest(product, req, storageType)
 		if err := products.Save(ctx, product); err != nil {
 			return err
 		}
@@ -264,11 +299,12 @@ func (s *DataProductService) Update(ctx context.Context, id string, req *dto.Dat
 		if err != nil {
 			return err
 		}
-		if err := s.resolveReferences(ctx, tx, req); err != nil {
+		storageType, err := s.resolveReferences(ctx, tx, req, product)
+		if err != nil {
 			return err
 		}
 
-		dto.ApplyDataProductRequest(product, req)
+		dto.ApplyDataProductRequest(product, req, storageType)
 		if err := products.Save(ctx, product); err != nil {
 			return err
 		}
@@ -293,25 +329,119 @@ func (s *DataProductService) Delete(ctx context.Context, id string) error {
 	if err := s.requireControl(ctx, product); err != nil {
 		return err
 	}
-
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.sharing.WithTx(tx).DeleteByResources(ctx, sharingmodel.ResourceTypeDataProduct, []string{product.ID}); err != nil {
+	for _, r := range s.inUse {
+		location, path := "", ""
+		if id := product.InPlaceConfigID(); id != nil {
+			location = *id
+		} else if product.DataStorageID != nil {
+			location = *product.DataStorageID
+		}
+		if product.Path != nil {
+			path = *product.Path
+		}
+		n, err := r.CountActiveByDataProduct(ctx, product.ID, location, path)
+		if err != nil {
 			return err
 		}
-		return s.products.WithTx(tx).Delete(ctx, product)
+		if n > 0 {
+			return httpx.Conflict("Data product %s is staged by %d task(s) of a run that has not finished", product.ID, n)
+		}
+	}
+	return deleteProduct(ctx, s.db, s.sharing, s.products, product)
+}
+
+func deleteProduct(ctx context.Context, db *gorm.DB, sharing *sharingrepo.Repository, products *repository.DataProductRepository, product *model.DataProduct) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := sharing.WithTx(tx).DeleteByResources(ctx, sharingmodel.ResourceTypeDataProduct, []string{product.ID}); err != nil {
+			return err
+		}
+		return products.WithTx(tx).Delete(ctx, product)
 	})
 }
 
-// resolveReferences checks the storage a request names.
-//
-// It has to be reachable by the caller, and the reference carries no foreign key — the
-// storage id is qualified by a storage *type* — so this is the only thing standing
-// between a request and a dangling one. The host and the account the dataset is reached
-// under come from the storage itself, so there is nothing else here to agree with.
-func (s *DataProductService) resolveReferences(ctx context.Context, tx *gorm.DB, req *dto.DataProductRequest) error {
+// ProductRemover deletes a product a run registered when the run did not produce it.
+// It is internal: no route reaches it, and the workflow activity calling it acts for no
+// principal, so it checks nothing but that the product is still where the run left it.
+type ProductRemover struct {
+	db       *gorm.DB
+	products *repository.DataProductRepository
+	sharing  *sharingrepo.Repository
+}
+
+// NewProductRemover returns a remover.
+func NewProductRemover(db *gorm.DB, products *repository.DataProductRepository, sharing *sharingrepo.Repository) *ProductRemover {
+	return &ProductRemover{db: db, products: products, sharing: sharing}
+}
+
+// RemoveUnproduced deletes one product, with its shares, in one transaction, unless
+// unmoved reports it re-pointed or it changes before the delete. A product already gone
+// is not an error: the activity may be retried. It reports whether it deleted anything.
+func (r *ProductRemover) RemoveUnproduced(ctx context.Context, productID string, unmoved func(*model.DataProduct) bool) (bool, error) {
+	product, err := r.products.FindByID(ctx, productID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil || !unmoved(product) {
+		return false, err
+	}
+	removed := false
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		ok, err := r.products.WithTx(tx).DeleteUnmoved(ctx, product)
+		if err != nil || !ok {
+			return err
+		}
+		removed = true
+		return r.sharing.WithTx(tx).DeleteByResources(ctx, sharingmodel.ResourceTypeDataProduct, []string{product.ID})
+	})
+	return removed && err == nil, err
+}
+
+// resolveReferences checks the storage a request names and returns its kind, which
+// becomes the product's storage type. The reference has no foreign key until the next
+// release, so this is what stands between a request and a dangling one.
+func (s *DataProductService) resolveReferences(ctx context.Context, tx *gorm.DB, req *dto.DataProductRequest, current *model.DataProduct) (model.DataStorageType, error) {
 	storage, err := s.storages.WithTx(tx).FindByID(ctx, req.DataStorageID)
 	if err != nil {
-		return notFoundAs(err, "SCP data storage not found: %s", req.DataStorageID)
+		return "", notFoundAs(err, "Data storage not found: %s", req.DataStorageID)
 	}
-	return requireStorageReadable(ctx, s.access.WithTx(tx), s.sharing.WithTx(tx), storage)
+	if err := requireStorageReadable(ctx, s.access.WithTx(tx), s.sharing.WithTx(tx), storage); err != nil {
+		return "", err
+	}
+	kind := model.DataStorageType(storage.EffectiveKind())
+	if req.DataStorageType != nil && *req.DataStorageType != kind {
+		return "", httpx.BadRequest("Data storage %s is of kind %s, not %s", storage.ID, kind, *req.DataStorageType)
+	}
+	// A path already stored is not checked again, so a product an earlier release took stays editable.
+	if current == nil || ptr.FromOr(current.Path, "") != ptr.FromOr(req.Path, "") ||
+		ptr.FromOr(current.DataStorageID, "") != req.DataStorageID || current.IsFile != ptr.FromOr(req.IsFile, false) {
+		if err := s.checkPath(storage, ptr.FromOr(req.Path, ""), ptr.FromOr(req.IsFile, false)); err != nil {
+			return "", err
+		}
+	}
+	return kind, nil
+}
+
+// checkPath refuses a product path its storage would refuse at the first transfer.
+func (s *DataProductService) checkPath(st *model.DataStorage, p string, isFile bool) error {
+	if s.registry == nil {
+		return nil
+	}
+	driver, err := s.registry.Driver(storagespi.Kind(st.EffectiveKind()))
+	if err != nil {
+		return nil
+	}
+	if isFile && strings.HasSuffix(p, "/") {
+		return httpx.BadRequest("The path of a file data product cannot end in /: %s", p)
+	}
+	if checker, ok := driver.(storagespi.PathChecker); ok {
+		if cfg, cerr := driver.ParseConfig(st.EffectiveConfig()); cerr == nil {
+			err = checker.CheckPath(cfg, p)
+		}
+	} else {
+		_, err = storagespi.CleanPath(p, driver.PathRules())
+	}
+	if err != nil {
+		return httpx.BadRequest("Invalid path for data storage %s: %v", st.ID, err)
+	}
+	return nil
 }
