@@ -45,6 +45,7 @@ func Entities() []any {
 		// No outbound references.
 		&iammodel.User{},
 		&credentialsmodel.SSHCredential{},
+		&credentialsmodel.Credential{},
 		&applicationmodel.Template{},
 		&applicationmodel.BatchJobConfig{},
 

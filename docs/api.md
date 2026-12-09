@@ -1660,6 +1660,59 @@ curl -s -X POST localhost:9095/api/v1/data-products/"$DATA_PRODUCT_ID"/shares \
 
 The request body, the response shape and the errors are identical for all four shareable records and are documented once in **[sharing.md](sharing.md)**.
 
+## Credentials
+
+A credential is a registered secret that is not an SSH key: a cloud access key, a service-account key, a SAS token or a service principal. Object-store data storages present one. The rules are the SSH credential's: registering one is self-service, everything else is the owner's alone (**platform admins included**), there is no share, and the secret is write-only — no read endpoint returns it. A storage may only be given a credential its caller owns.
+
+```
+GET    /api/v1/credentials                 # the caller's own credentials
+POST   /api/v1/credentials
+GET    /api/v1/credentials/{credentialId}  (owner)
+PUT    /api/v1/credentials/{credentialId}  (owner)
+DELETE /api/v1/credentials/{credentialId}  (owner)
+```
+
+**Request body**
+
+| Field | Type | Notes |
+|---|---|---|
+| `credentialName` | string | required, cannot be blank |
+| `kind` | string | required; one of the kinds below; cannot change on update |
+| `secret` | object \| null | required on create; omit on update to keep the stored secret; write-only |
+
+| `kind` | `secret` | Shown in `public` |
+|---|---|---|
+| `AWS_ACCESS_KEY` | `{accessKeyId, secretAccessKey, sessionToken?}` | `accessKeyId` |
+| `GCP_SERVICE_ACCOUNT_KEY` | the JSON key file; `"type"` must be `"service_account"` | `clientEmail`, `projectId`, `privateKeyId` |
+| `AZURE_STORAGE_SHARED_KEY` | `{accountName, accountKey}` | `accountName`, `keyFingerprint` |
+| `AZURE_STORAGE_SAS` | `{accountName, sasToken}` | `accountName`, `permissions`; `expiresAt` from the token's `se` |
+| `AZURE_SERVICE_PRINCIPAL` | `{tenantId, clientId, clientSecret}` | `tenantId`, `clientId` |
+
+Unknown fields in a secret are rejected (`400`), except in a GCP key file, which is stored as Google issued it, its `token_uri` included (a GCP driver will pin the token endpoint to Google's rather than trust that field). Other GCP credential configurations (`external_account`, `impersonated_service_account`, `authorized_user`) are refused, because they can name URLs and programs the server would fetch or run.
+
+```bash
+curl -s -X POST localhost:9095/api/v1/credentials \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"credentialName": "lab-bucket", "kind": "AWS_ACCESS_KEY",
+       "secret": {"accessKeyId": "AKIAEXAMPLE", "secretAccessKey": "example-do-not-use"}}'
+```
+
+**Response — `201 Created`**
+
+```json
+{
+  "credentialId": "0d6e…",
+  "credentialName": "lab-bucket",
+  "kind": "AWS_ACCESS_KEY",
+  "public": {"accessKeyId": "AKIAEXAMPLE"},
+  "ownerId": "alice",
+  "createdAt": 1763856000000,
+  "updatedAt": 1763856000000
+}
+```
+
+Deleting a credential a storage still presents is `409 Conflict`.
+
 ## Groups
 
 A group is a named collection of users that resources can be shared with. Unlike the catalogs above, a group belongs to the user who created it rather than to the deployment: any authenticated caller may create one, and what a caller may then do with it comes from the group's own owner field and membership rows, not from platform roles.

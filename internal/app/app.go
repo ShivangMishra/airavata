@@ -86,6 +86,9 @@ type Services struct {
 	// Credentials.
 	SSHCredential   *credentialssvc.SSHCredentialService
 	InteractiveAuth *credentialssvc.InteractiveAuthService
+	Credential      *credentialssvc.CredentialService
+	// CredentialAccess opens credential secrets for storage drivers. Internal only.
+	CredentialAccess *credentialssvc.Access
 
 	// Compute.
 	SlurmCluster              *computesvc.SlurmClusterService
@@ -134,6 +137,7 @@ type Repositories struct {
 	GroupMembers            *iamrepo.GroupMemberRepository
 	ServiceAccounts         *iamrepo.ServiceAccountRepository
 	SSHCredentials          *credentialsrepo.SSHCredentialRepository
+	Credentials             *credentialsrepo.CredentialRepository
 	SlurmClusters           *computerepo.SlurmClusterRepository
 	ClusterPartitions       *computerepo.ClusterPartitionRepository
 	SlurmClusterConfigs     *computerepo.SlurmClusterConfigRepository
@@ -164,6 +168,7 @@ func NewRepositories(db *gorm.DB) *Repositories {
 		ServiceAccounts:         iamrepo.NewServiceAccountRepository(db),
 		AuditEvents:             auditrepo.NewEventRepository(db),
 		SSHCredentials:          credentialsrepo.NewSSHCredentialRepository(db),
+		Credentials:             credentialsrepo.NewCredentialRepository(db),
 		SlurmClusters:           computerepo.NewSlurmClusterRepository(db),
 		ClusterPartitions:       computerepo.NewClusterPartitionRepository(db),
 		SlurmClusterConfigs:     computerepo.NewSlurmClusterConfigRepository(db),
@@ -223,6 +228,9 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 	processWorkflowSvc := processsvc.NewWorkflowService(db, processWorkflows, processes)
 	configAccess := computesvc.NewConfigAccess(clusterConfigs, shares, groupMembers)
 	keyAccess := credentialssvc.NewKeyAccess(sshCredentials)
+	// The one place secrets are stored and read; a future secrets provider replaces it here.
+	secretSource := credentialssvc.DBSecretSource{}
+	credentialAccess := credentialssvc.NewAccess(repos.Credentials, secretSource)
 	processSvs := processsvc.NewProcessService(db, processes, deployments, configAccess, users, statusSvc)
 	batchDeploymentSvc := applicationsvc.NewBatchDeploymentService(db, deployments, templates, clusters)
 	templateSvc := applicationsvc.NewTemplateService(db, templates, deployments)
@@ -267,8 +275,10 @@ func NewServices(cfg config.Config, db *gorm.DB, repos *Repositories, workflowBa
 
 		// A key is deleted only when nothing presents it, and what can present one
 		// lives in other verticals — hence both repositories here.
-		SSHCredential:   sshCredentialSvc,
-		InteractiveAuth: credentialssvc.NewInteractiveAuthService(sshContext),
+		SSHCredential:    sshCredentialSvc,
+		InteractiveAuth:  credentialssvc.NewInteractiveAuthService(sshContext),
+		Credential:       credentialssvc.NewCredentialService(repos.Credentials, secretSource, users),
+		CredentialAccess: credentialAccess,
 
 		SlurmCluster:              slurmClusterSvc,
 		ClusterPartition:          clusterPartitionSvc,

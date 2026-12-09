@@ -85,6 +85,10 @@ tags:
       Admin only. See docs/auth.md.
   - name: SSH Credentials
     description: Registered keypairs. Private material is write-only.
+  - name: Credentials
+    description: >-
+      Registered non-SSH secrets (cloud keys, SAS tokens, service principals) that
+      storages present. Owner only; the secret is write-only.
   - name: Slurm Clusters
     description: The machine catalogue and its partitions.
   - name: Slurm Cluster Configs
@@ -857,6 +861,102 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "502": { $ref: "#/components/responses/BadGateway" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  # ------------------------------------------------------------- Credentials
+
+  /api/v1/credentials:
+    get:
+      tags: [Credentials]
+      summary: List the caller's credentials
+      description: Returns only the caller's own credentials. Admins are not exempt.
+      operationId: listCredentials
+      responses:
+        "200":
+          description: The caller's credentials, without their secrets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CredentialResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    post:
+      tags: [Credentials]
+      summary: Register a credential
+      description: |
+        Self-service for any authenticated caller with a `users` row. `secret` is
+        required on create, validated for its `kind`, and never returned by any read
+        endpoint. A GCP key must have `"type": "service_account"`.
+      operationId: createCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CredentialRequest" }
+      responses:
+        "201":
+          description: The registered credential, without its secret.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CredentialResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/credentials/{credentialId}:
+    parameters:
+      - $ref: "#/components/parameters/CredentialId"
+    get:
+      tags: [Credentials]
+      summary: Read a credential
+      description: Owner only.
+      operationId: getCredential
+      responses:
+        "200":
+          description: The credential, without its secret.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CredentialResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    put:
+      tags: [Credentials]
+      summary: Update a credential
+      description: |
+        Owner only. Renames the credential; a request that omits `secret` keeps the
+        stored one. The kind cannot change.
+      operationId: updateCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CredentialRequest" }
+      responses:
+        "200":
+          description: The updated credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CredentialResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      tags: [Credentials]
+      summary: Delete a credential
+      description: Owner only. A credential still presented by a storage is `409 Conflict`.
+      operationId: deleteCredential
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/InternalError" }
 
   /api/v1/ssh-interactive-auths:
@@ -3077,6 +3177,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    CredentialId:
+      name: credentialId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     SlurmClusterId:
       name: slurmClusterId
       in: path
@@ -3685,6 +3790,51 @@ components:
         fullInteractive: { type: boolean }
         ownerId: { type: string }
       required: [sshCredentialId, sshCredentialName, publicKey, fullInteractive, ownerId]
+
+    CredentialKind:
+      type: string
+      enum: [AWS_ACCESS_KEY, GCP_SERVICE_ACCOUNT_KEY, AZURE_STORAGE_SHARED_KEY, AZURE_STORAGE_SAS, AZURE_SERVICE_PRINCIPAL]
+
+    CredentialRequest:
+      type: object
+      description: |
+        The create/update payload for a credential. `secret` holds the kind's fields:
+        `AWS_ACCESS_KEY` `{accessKeyId, secretAccessKey, sessionToken?}`;
+        `GCP_SERVICE_ACCOUNT_KEY` the JSON key file; `AZURE_STORAGE_SHARED_KEY`
+        `{accountName, accountKey}`; `AZURE_STORAGE_SAS` `{accountName, sasToken}`;
+        `AZURE_SERVICE_PRINCIPAL` `{tenantId, clientId, clientSecret}`. Unknown fields
+        are rejected (except in a GCP key file). Required on create; omitted on update
+        keeps the stored secret.
+      properties:
+        credentialName: { type: string }
+        kind: { $ref: "#/components/schemas/CredentialKind" }
+        secret:
+          type: [object, "null"]
+          additionalProperties: true
+          description: Write-only. Never returned by any read endpoint.
+      required: [credentialName, kind]
+
+    CredentialResponse:
+      type: object
+      description: The read model for a credential. It has no secret field.
+      properties:
+        credentialId: { type: string, format: uuid }
+        credentialName: { type: string }
+        kind: { $ref: "#/components/schemas/CredentialKind" }
+        public:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            What identifies the credential without granting access: access key id,
+            service-account e-mail, account name, tenant and client id, key fingerprint.
+        expiresAt:
+          type: integer
+          format: int64
+          description: Epoch milliseconds, when the secret states an expiry (a SAS token's `se`).
+        ownerId: { type: string }
+        createdAt: { type: integer, format: int64 }
+        updatedAt: { type: integer, format: int64 }
+      required: [credentialId, credentialName, kind, public, ownerId, createdAt, updatedAt]
 
     InteractivePrompt:
       type: object
