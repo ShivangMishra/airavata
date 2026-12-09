@@ -28,6 +28,18 @@ services:
     volumes:
       - ./dex/config.yaml:/etc/dex/config.yaml:ro
 
+  # S3-compatible server for the object-store driver tests and local runs.
+  s3:
+    image: versity/versitygw:v1.10.0
+    container_name: s3
+    profiles: [s3]
+    restart: unless-stopped
+    command: ["--access", "airavata", "--secret", "airavata-s3-secret", "--port", ":7070", "posix", "/data"]
+    ports:
+      - "17070:7070"
+    volumes:
+      - s3_data:/data
+
   adminer:
     image: adminer:latest
     container_name: adminer
@@ -63,4 +75,4 @@ services:
 volumes:
   postgres_data:
   mock_slurm_scratch:
-
+  s3_data:

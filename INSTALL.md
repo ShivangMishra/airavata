@@ -261,6 +261,17 @@ AIRAVATA_TEST_POSTGRES_DSN='postgres://airavata:123456@localhost:15432/airavata?
 Those tests skip without that variable, so `go test ./...` stays green on a machine
 with no database.
 
+The S3 driver has the same arrangement against an S3-compatible server:
+
+```bash
+docker compose -f dev-tools/compose/compose.yml --profile s3 up -d s3
+AIRAVATA_TEST_S3_ENDPOINT=http://localhost:17070 AIRAVATA_TEST_S3_ACCESS_KEY=airavata \
+  AIRAVATA_TEST_S3_SECRET_KEY=airavata-s3-secret go test ./internal/storage/objectstore/ -run S3
+```
+
+Set `AIRAVATA_TEST_S3_CA_FILE` to a PEM file as well to run them against a server over
+HTTPS with a private CA (the CI job does both).
+
 ---
 
 ## First run

@@ -100,3 +100,51 @@ jobs:
           name: coverage
           path: coverage.out
           if-no-files-found: ignore
+
+  # The object-store driver against a real S3-compatible server. Service containers
+  # cannot take a command, so the server is started in a step.
+  s3:
+    name: S3 driver
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AIRAVATA_TEST_S3_ENDPOINT: http://localhost:17070
+      AIRAVATA_TEST_S3_ACCESS_KEY: airavata
+      AIRAVATA_TEST_S3_SECRET_KEY: airavata-s3-secret
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Start S3 server
+        run: |
+          docker run -d --name s3 -p 17070:7070 versity/versitygw:v1.10.0 \
+            --access "$AIRAVATA_TEST_S3_ACCESS_KEY" --secret "$AIRAVATA_TEST_S3_SECRET_KEY" --port :7070 posix /tmp
+          for i in $(seq 1 30); do curl -s -o /dev/null "$AIRAVATA_TEST_S3_ENDPOINT" && exit 0; sleep 1; done
+          docker logs s3; exit 1
+
+      - name: Test
+        run: go test -race ./internal/storage/objectstore/ -run 'S3'
+
+      # Once more over HTTPS with a private CA: aws-chunked uploads and caBundle only show there.
+      - name: Start S3 server over TLS
+        run: |
+          mkdir -p "$RUNNER_TEMP/tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+            -keyout "$RUNNER_TEMP/tls/key.pem" -out "$RUNNER_TEMP/tls/cert.pem"
+          chmod 644 "$RUNNER_TEMP/tls/key.pem"
+          docker run -d --name s3tls -p 17071:7070 -v "$RUNNER_TEMP/tls:/certs:ro" versity/versitygw:v1.10.0 \
+            --access "$AIRAVATA_TEST_S3_ACCESS_KEY" --secret "$AIRAVATA_TEST_S3_SECRET_KEY" --port :7070 \
+            --cert /certs/cert.pem --key /certs/key.pem posix /tmp
+          for _ in $(seq 1 30); do curl -s --cacert "$RUNNER_TEMP/tls/cert.pem" -o /dev/null https://localhost:17071 && exit 0; sleep 1; done
+          docker logs s3tls; exit 1
+
+      - name: Test over TLS
+        run: |
+          AIRAVATA_TEST_S3_ENDPOINT=https://localhost:17071 AIRAVATA_TEST_S3_CA_FILE="$RUNNER_TEMP/tls/cert.pem" \
+            go test -race ./internal/storage/objectstore/ -run 'S3'
+
