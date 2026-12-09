@@ -76,8 +76,8 @@ type planRunIn struct {
 	DeploymentID    string            `json:"deployment_id,omitempty" jsonschema:"a specific deployment from get_application; picks the cluster and partition"`
 	ClusterID       string            `json:"cluster_id,omitempty" jsonschema:"prefer this application's deployment on this cluster"`
 	ClusterConfigID string            `json:"cluster_config_id,omitempty" jsonschema:"login config from list_cluster_configs; inferred when only one fits"`
-	Inputs          map[string]string `json:"inputs,omitempty" jsonschema:"input name -> value. FILE inputs take a data product id from list_data_products"`
-	Outputs         map[string]string `json:"outputs,omitempty" jsonschema:"FILE output name -> data product id to stage the result to"`
+	Inputs          map[string]string `json:"inputs,omitempty" jsonschema:"input name -> value. FILE and DIRECTORY inputs take a data product id from list_data_products (a directory product for DIRECTORY); FILE_LIST inputs take a comma-separated list of file product ids"`
+	Outputs         map[string]string `json:"outputs,omitempty" jsonschema:"output name -> data product id to stage the result to: a file product for a FILE output, a directory product for a DIRECTORY or FILE_LIST output"`
 	Resources       estimate.Request  `json:"resources,omitempty" jsonschema:"overrides of the deployment's default job config (walltime, nodes, cpus, memory, GPUs, allocation, partition)"`
 	BaseWorkDir     string            `json:"base_work_dir,omitempty" jsonschema:"parent directory on the cluster; defaults to the config's work root"`
 
@@ -362,30 +362,33 @@ func planInputs(ctx context.Context, d *tk.Deps, tmpl *client.TemplateResponse, 
 				*problems = append(*problems, fmt.Sprintf("input %q must be true or false", ti.InputName))
 			}
 			mapping.Value = jsonValue(strings.ToLower(strings.TrimSpace(value)))
-		case client.TemplateInputTypeFILE:
-			dp, err := d.DataProduct(ctx, value)
-			if err != nil {
-				*problems = append(*problems, fmt.Sprintf("input %q: %v", ti.InputName, tk.NotFound(err, "data product", value)))
+		case client.TemplateInputTypeFILE, client.TemplateInputTypeDIRECTORY:
+			wantFile := ti.InputType == client.TemplateInputTypeFILE
+			dp, ok := stagedProduct(ctx, d, "input", ti.InputName, strings.TrimSpace(value), wantFile, problems)
+			if !ok {
 				continue
-			}
-			if !dp.IsFile {
-				*problems = append(*problems, fmt.Sprintf("input %q needs a file, and data product %s is a directory", ti.InputName, value))
 			}
 			id := dp.DataId.String()
 			mapping.Value = &id
 			pv.Note = fmt.Sprintf("data product %q (%s), staged into the run's work directory", tk.Str(dp.DataName), tk.Str(dp.Path))
 		case client.TemplateInputTypeFILELIST:
-			var parts []string
+			var ids, names []string
 			for _, p := range strings.Split(value, ",") {
-				if p = strings.TrimSpace(p); p != "" {
-					parts = append(parts, p)
+				if p = strings.TrimSpace(p); p == "" {
+					continue
 				}
+				dp, ok := stagedProduct(ctx, d, "input", ti.InputName, p, true, problems)
+				if !ok {
+					continue
+				}
+				ids, names = append(ids, dp.DataId.String()), append(names, fmt.Sprintf("%q", tk.Str(dp.DataName)))
 			}
-			mapping.Value = jsonValues(parts)
-			pv.Note = "passed as paths on the cluster; airavata-server does not stage FILE_LIST inputs"
-		case client.TemplateInputTypeDIRECTORY:
-			mapping.Value = jsonValue(value)
-			pv.Note = "passed as a path on the cluster; airavata-server does not stage DIRECTORY inputs"
+			if len(ids) == 0 {
+				*problems = append(*problems, fmt.Sprintf("input %q (FILE_LIST) needs at least one data product id", ti.InputName))
+				continue
+			}
+			mapping.Value = jsonValues(ids)
+			pv.Note = fmt.Sprintf("data products %s, staged into the run's work directory", strings.Join(names, ", "))
 		default:
 			mapping.Value = jsonValue(value)
 		}
@@ -411,13 +414,9 @@ func planOutputs(ctx context.Context, d *tk.Deps, tmpl *client.TemplateResponse,
 			}
 			continue
 		}
-		if to.OutputType != client.TemplateOutputTypeFILE {
-			*problems = append(*problems, fmt.Sprintf("output %q is %s; airavata-server only stages FILE outputs", to.OutputName, to.OutputType))
-			continue
-		}
-		dp, err := d.DataProduct(ctx, value)
-		if err != nil {
-			*problems = append(*problems, fmt.Sprintf("output %q: %v", to.OutputName, tk.NotFound(err, "data product", value)))
+		// A FILE_LIST output is collected into one directory product.
+		dp, ok := stagedProduct(ctx, d, "output", to.OutputName, strings.TrimSpace(value), to.OutputType == client.TemplateOutputTypeFILE, problems)
+		if !ok {
 			continue
 		}
 		id := dp.DataId.String()
@@ -430,6 +429,24 @@ func planOutputs(ctx context.Context, d *tk.Deps, tmpl *client.TemplateResponse,
 			*problems = append(*problems, fmt.Sprintf("the application has no output %q", name))
 		}
 	}
+}
+
+// stagedProduct looks up a mapped data product and checks its kind.
+func stagedProduct(ctx context.Context, d *tk.Deps, side, name, id string, wantFile bool, problems *[]string) (*client.DataProductResponse, bool) {
+	dp, err := d.DataProduct(ctx, id)
+	if err != nil {
+		*problems = append(*problems, fmt.Sprintf("%s %q: %v", side, name, tk.NotFound(err, "data product", id)))
+		return nil, false
+	}
+	if dp.IsFile != wantFile {
+		want, got := "a directory", "a file"
+		if wantFile {
+			want, got = "a file", "a directory"
+		}
+		*problems = append(*problems, fmt.Sprintf("%s %q needs %s, and data product %s is %s", side, name, want, id, got))
+		return nil, false
+	}
+	return dp, true
 }
 
 // reuseMappings copies an earlier run's input and output mappings unchanged.

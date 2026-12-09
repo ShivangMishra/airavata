@@ -101,13 +101,13 @@ func resolve(d *tk.Deps, in resourceIn) (*resource, error) {
 	case "data_storage":
 		return &resource{label: "data storage",
 			list: func(ctx context.Context) ([]client.ShareResponse, error) {
-				return unwrap(client.JSON[[]client.ShareResponse](api.GetApiV1ScpDataStoragesDataStorageIdSharesWithResponse(ctx, id)))
+				return unwrap(client.JSON[[]client.ShareResponse](api.GetApiV1DataStoragesDataStorageIdSharesWithResponse(ctx, id)))
 			},
 			add: func(ctx context.Context, b client.ShareRequest) (*client.ShareResponse, error) {
-				return client.JSON[client.ShareResponse](api.PostApiV1ScpDataStoragesDataStorageIdSharesWithResponse(ctx, id, b))
+				return client.JSON[client.ShareResponse](api.PostApiV1DataStoragesDataStorageIdSharesWithResponse(ctx, id, b))
 			},
 			del: func(ctx context.Context, sid client.SharingId) error {
-				return client.NoContent(api.DeleteApiV1ScpDataStoragesDataStorageIdSharesSharingIdWithResponse(ctx, id, sid))
+				return client.NoContent(api.DeleteApiV1DataStoragesDataStorageIdSharesSharingIdWithResponse(ctx, id, sid))
 			}}, nil
 	case "data_product":
 		return &resource{label: "data product",

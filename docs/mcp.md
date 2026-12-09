@@ -111,10 +111,12 @@ result and the ids created). Arguments themselves are never logged.
 |---|---|
 | compute | `list_clusters`, `get_cluster`, `list_cluster_configs`, `list_ssh_credentials`, `list_ssh_auth_prompts`, `recommend_partition`, `register_cluster_config` (write) |
 | applications | `list_applications`, `get_application`, `convert_sbatch_script`, `draft_application` |
-| data | `list_data_storages`, `list_data_products`, `register_dataset` (write) |
+| data | `list_data_storages`, `list_storage_kinds`, `list_credentials`, `browse_data_storage`, `verify_data_storage`, `list_data_products`, `register_dataset` (write), `register_data_storage` (write), `verify_data_product` (write) |
 | processes | `plan_run`, `launch_process` (write), `get_process_status`, `diagnose_process` |
 | sharing | `list_shares`, `share_resource` (write), `revoke_share` (write) |
 | admin | `register_cluster`, `update_partition`, `register_application`, `update_deployment` (all writes) |
+
+Credentials are registered in the dashboard, never through the MCP server, so secrets stay out of the conversation; `list_credentials` returns only public identifiers. There is no tool for signed download or upload URLs: they are bearer capabilities and would end up in the conversation's transcript.
 
 Resources: `airavata://clusters/{clusterId}`, `airavata://applications/{templateId}`,
 `airavata://processes/{processId}` (subscribe for updates), `airavata://data-products/{dataProductId}`,

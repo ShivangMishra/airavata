@@ -47,6 +47,13 @@ const (
 	credID       = "77777777-7777-7777-7777-777777777777"
 	processID    = "88888888-8888-8888-8888-888888888888"
 	batchID      = "99999999-9999-9999-9999-999999999999"
+	storageID    = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	refsInputID  = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	dbInputID    = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	logsOutputID = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+	fileA        = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1"
+	fileB        = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee2"
+	dirProduct   = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee3"
 )
 
 // fakeAPI is a minimal airavata-server: one cluster, one application deployed on it, one login config.
@@ -56,6 +63,10 @@ type fakeAPI struct {
 	launches    int
 	failLaunch  int
 	lastProcess map[string]any
+	lastProduct map[string]any
+	lastStorage map[string]any
+	shares      []any
+	revoked     string
 }
 
 func (f *fakeAPI) handler() http.Handler {
@@ -69,14 +80,76 @@ func (f *fakeAPI) handler() http.Handler {
 		"partitions": []any{map[string]any{"partitionId": partitionID, "name": "gpu", "maxRunTime": 600, "maxNodes": 4,
 			"cpuPerNode": 64, "gres": "gpu:a100:4"}}}
 	template := map[string]any{"templateId": templateID, "templateName": "gromacs",
-		"inputs":  []any{map[string]any{"inputId": inputID, "inputName": "steps", "inputType": "INTEGER", "required": true}},
-		"outputs": []any{}}
+		"inputs": []any{map[string]any{"inputId": inputID, "inputName": "steps", "inputType": "INTEGER", "required": true},
+			map[string]any{"inputId": refsInputID, "inputName": "refs", "inputType": "FILE_LIST"},
+			map[string]any{"inputId": dbInputID, "inputName": "db", "inputType": "DIRECTORY"}},
+		"outputs": []any{map[string]any{"outputId": logsOutputID, "outputName": "logs", "outputType": "DIRECTORY"}}}
 	deployment := map[string]any{"deploymentId": deploymentID, "templateId": templateID, "slurmClusterId": clusterID,
 		"slurmRunSection":       "gmx mdrun -nsteps {{ inputs.steps[0] }}",
 		"defaultBatchJobConfig": map[string]any{"batchJobConfigId": batchID, "wallTimeMinutes": 60, "allocation": "abc123", "nodes": 1, "cpus": 8, "gpus": 1, "partition": "gpu"}}
 	config := map[string]any{"slurmClusterConfigId": configID, "slurmClusterId": clusterID, "loginUser": "alice", "workRoot": "/scratch/alice",
 		"sshCredentialId": credID, "sshCredential": map[string]any{"sshCredentialId": credID, "sshCredentialName": "laptop", "publicKey": "ssh-ed25519 AAAA", "fullInteractive": false, "ownerId": "cilogon:alice"}}
 
+	bucket := map[string]any{"dataId": storageID, "dataName": "lab", "kind": "S3", "anonymous": false, "createdAt": 0, "updatedAt": 0,
+		"config": map[string]any{"bucket": "lab-data", "prefix": "seq/", "region": "us-east-1"}}
+	mux.HandleFunc("GET /api/v1/data-storages/me", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, []any{bucket}) })
+	mux.HandleFunc("GET /api/v1/data-storages/shared-with-me", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, []any{}) })
+	mux.HandleFunc("GET /api/v1/data-storages/{id}/objects", func(w http.ResponseWriter, r *http.Request) {
+		j(w, 200, map[string]any{"objects": []any{map[string]any{"path": r.URL.Query().Get("prefix") + "x.csv", "size": 8}}, "prefixes": []any{"runs/"}})
+	})
+	mux.HandleFunc("GET /api/v1/data-storages/kinds", func(w http.ResponseWriter, _ *http.Request) {
+		j(w, 200, []any{map[string]any{"kind": "S3", "credentialKinds": []any{"AWS_ACCESS_KEY"}, "usesSshCredential": false,
+			"configSchema": map[string]any{"type": "object", "properties": map[string]any{"bucket": map[string]any{}, "region": map[string]any{}}}}})
+	})
+	mux.HandleFunc("GET /api/v1/credentials", func(w http.ResponseWriter, _ *http.Request) {
+		j(w, 200, []any{map[string]any{"credentialId": credID, "credentialName": "aws", "kind": "AWS_ACCESS_KEY",
+			"public": map[string]any{"accessKeyId": "AKIA"}, "ownerId": "cilogon:alice", "createdAt": 0, "updatedAt": 0}})
+	})
+	mux.HandleFunc("POST /api/v1/data-storages", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewDecoder(r.Body).Decode(&f.lastStorage)
+		j(w, 201, bucket)
+	})
+	// The storage is S3, so the deprecated SCP façade answers 404 for its shares, as the server does.
+	mux.HandleFunc("/api/v1/scp-data-storages/{id}/shares", func(w http.ResponseWriter, _ *http.Request) { j(w, 404, map[string]any{}) })
+	mux.HandleFunc("/api/v1/scp-data-storages/{id}/shares/{sid}", func(w http.ResponseWriter, _ *http.Request) { j(w, 404, map[string]any{}) })
+	mux.HandleFunc("GET /api/v1/data-storages/{id}/shares", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		j(w, 200, append([]any{}, f.shares...))
+	})
+	mux.HandleFunc("POST /api/v1/data-storages/{id}/shares", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		share := map[string]any{"resourceSharingId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "resourceId": r.PathValue("id"),
+			"principalType": req["principalType"], "principalId": req["principalId"], "permission": req["permission"]}
+		f.shares = append(f.shares, share)
+		j(w, 201, share)
+	})
+	mux.HandleFunc("DELETE /api/v1/data-storages/{id}/shares/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.revoked = r.PathValue("sid")
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("GET /api/v1/data-products/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		switch id {
+		case fileA, fileB, dirProduct:
+			j(w, 200, map[string]any{"dataId": id, "dataName": "p-" + id[len(id)-1:], "path": "/data/" + id, "isFile": id != dirProduct, "createdAt": 0})
+		default:
+			j(w, 404, map[string]any{"message": "not found"})
+		}
+	})
+	mux.HandleFunc("POST /api/v1/data-products", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewDecoder(r.Body).Decode(&f.lastProduct)
+		j(w, 201, map[string]any{"dataId": inputID, "isFile": true, "createdAt": 0})
+	})
 	mux.HandleFunc("GET /api/v1/slurm-clusters", func(w http.ResponseWriter, _ *http.Request) { j(w, 200, []any{cluster}) })
 	mux.HandleFunc("GET /api/v1/slurm-clusters/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("id") != clusterID {
@@ -212,18 +285,18 @@ func toolNames(t *testing.T, sess *mcp.ClientSession) []string {
 func TestToolsets(t *testing.T) {
 	readOnly := newHarness(t, &policy.Policy{Toolsets: policy.DefaultToolsets}, nil)
 	names := toolNames(t, readOnly.sess)
-	if len(names) != 15 {
-		t.Errorf("read-only default toolsets list %d tools, want 15: %v", len(names), names)
+	if len(names) != 19 {
+		t.Errorf("read-only default toolsets list %d tools, want 19: %v", len(names), names)
 	}
 	for _, n := range names {
-		if n == "launch_process" || n == "register_dataset" || n == "register_cluster_config" {
+		if n == "launch_process" || strings.HasPrefix(n, "register_") || n == "verify_data_product" {
 			t.Errorf("write tool %s listed without --allow-write", n)
 		}
 	}
 
 	write := newHarness(t, writePolicy(), nil)
-	if n := len(toolNames(t, write.sess)); n != 18 {
-		t.Errorf("default toolsets with --allow-write list %d tools, want 18", n)
+	if n := len(toolNames(t, write.sess)); n != 24 {
+		t.Errorf("default toolsets with --allow-write list %d tools, want 24", n)
 	}
 
 	denied := writePolicy()
@@ -237,8 +310,8 @@ func TestToolsets(t *testing.T) {
 	admin := writePolicy()
 	admin.Admin = true
 	admin.Toolsets = append(admin.Toolsets, policy.Sharing)
-	if n := len(toolNames(t, newHarness(t, admin, nil).sess)); n != 25 {
-		t.Errorf("all toolsets list %d tools, want 25", n)
+	if n := len(toolNames(t, newHarness(t, admin, nil).sess)); n != 31 {
+		t.Errorf("all toolsets list %d tools, want 31", n)
 	}
 }
 
@@ -253,7 +326,7 @@ func TestAnnotations(t *testing.T) {
 			t.Errorf("%s has no title or annotations", tool.Name)
 			continue
 		}
-		write := tool.Name == "launch_process" || strings.HasPrefix(tool.Name, "register_")
+		write := tool.Name == "launch_process" || strings.HasPrefix(tool.Name, "register_") || tool.Name == "verify_data_product"
 		if tool.Annotations.ReadOnlyHint == write {
 			t.Errorf("%s readOnlyHint = %t", tool.Name, tool.Annotations.ReadOnlyHint)
 		}
@@ -556,5 +629,122 @@ func TestResourcesAndPrompts(t *testing.T) {
 	}
 	if len(comp.Completion.Values) != 1 || comp.Completion.Values[0] != clusterID {
 		t.Errorf("completion = %v", comp.Completion.Values)
+	}
+}
+
+func TestDataToolsSpeakStorageKinds(t *testing.T) {
+	h := newHarness(t, writePolicy(), accept(nil))
+	out := h.mustCall("list_data_storages", map[string]any{})
+	st := out["storages"].([]any)[0].(map[string]any)
+	if st["kind"] != "S3" || st["location"] != "s3://lab-data/seq/" {
+		t.Errorf("storage = %v", st)
+	}
+	page := h.mustCall("browse_data_storage", map[string]any{"storage_id": storageID, "prefix": "runs/"})
+	if objs := page["objects"].([]any); len(objs) != 1 || objs[0].(map[string]any)["path"] != "runs/x.csv" {
+		t.Errorf("browse = %v", page)
+	}
+
+	if res, _ := h.call("register_dataset", map[string]any{"storage_id": storageID, "path": "/abs/x.csv", "is_file": true, "name": "x"}); res == nil || !res.IsError {
+		t.Error("an absolute path was accepted on an S3 storage")
+	}
+	if res, _ := h.call("register_dataset", map[string]any{"storage_id": storageID, "path": "runs/", "is_file": true, "name": "x"}); res == nil || !res.IsError {
+		t.Error("a file path ending in / was accepted on an S3 storage")
+	}
+	h.mustCall("register_dataset", map[string]any{"storage_id": storageID, "path": "runs/x.csv", "is_file": true, "name": "x"})
+	if h.api.lastProduct["path"] != "runs/x.csv" {
+		t.Errorf("registered product = %v", h.api.lastProduct)
+	}
+}
+
+// The sharing tools reach S3 storages, which the deprecated SCP façade's share routes refuse.
+func TestShareToolsManageS3Storages(t *testing.T) {
+	h := newHarness(t, &policy.Policy{AllowWrite: true, Toolsets: []string{policy.Data, policy.Sharing}}, accept(nil))
+	res := map[string]any{"resource_type": "data_storage", "resource_id": storageID}
+	who := map[string]any{"resource_type": "data_storage", "resource_id": storageID, "principal_type": "user", "principal_id": "cilogon:bob"}
+
+	if out := h.mustCall("list_shares", res); len(out["shares"].([]any)) != 0 {
+		t.Fatalf("shares = %v, want none", out)
+	}
+	h.mustCall("share_resource", who)
+	out := h.mustCall("list_shares", res)
+	if shares := out["shares"].([]any); len(shares) != 1 || shares[0].(map[string]any)["principal_id"] != "cilogon:bob" {
+		t.Fatalf("shares = %v, want bob", out)
+	}
+	h.mustCall("revoke_share", who)
+	if h.api.revoked != "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" {
+		t.Errorf("revoked share = %q", h.api.revoked)
+	}
+}
+
+func TestRegisterDataStorageSendsOnlySchemaSettings(t *testing.T) {
+	h := newHarness(t, writePolicy(), accept(nil))
+	creds := h.mustCall("list_credentials", map[string]any{})
+	if c := creds["credentials"].([]any)[0].(map[string]any); c["credential_id"] != credID || c["public"] == nil {
+		t.Errorf("credentials = %v", creds)
+	}
+
+	secret := map[string]any{"name": "b", "kind": "S3", "credential_id": credID,
+		"config": map[string]any{"bucket": "b", "secretAccessKey": "s3cr3t"}}
+	if res, _ := h.call("register_data_storage", secret); res == nil || !res.IsError || strings.Contains(text(res), "s3cr3t") {
+		t.Errorf("a config setting outside the schema was accepted or echoed: %v", res)
+	}
+	both := map[string]any{"name": "b", "kind": "S3", "credential_id": credID, "anonymous": true,
+		"config": map[string]any{"bucket": "b"}}
+	if res, _ := h.call("register_data_storage", both); res == nil || !res.IsError {
+		t.Error("two authentication choices were accepted")
+	}
+	if res, _ := h.call("register_data_storage", map[string]any{"name": "b", "kind": "GCS", "anonymous": true,
+		"config": map[string]any{"bucket": "b"}}); res == nil || !res.IsError {
+		t.Error("an unsupported kind was accepted")
+	}
+	if h.api.lastStorage != nil {
+		t.Fatalf("a refused request reached the server: %v", h.api.lastStorage)
+	}
+
+	out := h.mustCall("register_data_storage", map[string]any{"name": "b", "kind": "S3", "credential_id": credID,
+		"config": map[string]any{"bucket": "b", "region": "us-east-1"}})
+	if out["storage_id"] != storageID || h.api.lastStorage["credentialId"] != credID {
+		t.Errorf("register = %v, sent %v", out, h.api.lastStorage)
+	}
+}
+
+// DIRECTORY and FILE_LIST inputs and outputs are staged by airavata-server, so plan_run maps them to data product ids.
+func TestPlanMapsDirectoryAndListProducts(t *testing.T) {
+	h := newHarness(t, writePolicy(), accept(nil))
+	out := h.mustCall("plan_run", map[string]any{"application_id": templateID,
+		"inputs":  map[string]any{"steps": "5000", "refs": fileA + ", " + fileB, "db": dirProduct},
+		"outputs": map[string]any{"logs": dirProduct}})
+	h.mustCall("launch_process", map[string]any{"proposal_handle": out["proposal_handle"]})
+	bp := h.api.lastProcess["batchProcess"].(map[string]any)
+	values := map[string]any{}
+	for _, m := range bp["inputMappings"].([]any) {
+		values[m.(map[string]any)["templateInputId"].(string)] = m.(map[string]any)["value"]
+	}
+	for _, m := range bp["outputMappings"].([]any) {
+		values[m.(map[string]any)["templateOutputId"].(string)] = m.(map[string]any)["value"]
+	}
+	if want := `{"values":["` + fileA + `","` + fileB + `"]}`; values[refsInputID] != want {
+		t.Errorf("FILE_LIST mapping = %v, want %s", values[refsInputID], want)
+	}
+	if values[dbInputID] != dirProduct || values[logsOutputID] != dirProduct {
+		t.Errorf("DIRECTORY mappings = %v / %v, want the bare product id %s", values[dbInputID], values[logsOutputID], dirProduct)
+	}
+
+	for _, tc := range []struct {
+		inputs, outputs map[string]any
+		want            string
+	}{
+		{map[string]any{"steps": "1", "db": fileA}, map[string]any{}, `input "db" needs a directory`},
+		{map[string]any{"steps": "1", "refs": dirProduct}, map[string]any{}, `input "refs" needs a file`},
+		{map[string]any{"steps": "1", "refs": "/scratch/a.fa"}, map[string]any{}, `input "refs"`},
+		{map[string]any{"steps": "1"}, map[string]any{"logs": fileA}, `output "logs" needs a directory`},
+	} {
+		res, err := h.call("plan_run", map[string]any{"application_id": templateID, "inputs": tc.inputs, "outputs": tc.outputs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || !strings.Contains(text(res), tc.want) {
+			t.Errorf("inputs %v outputs %v: got %q, want it to mention %q", tc.inputs, tc.outputs, text(res), tc.want)
+		}
 	}
 }

@@ -174,18 +174,18 @@ func (d *Deps) DataProduct(ctx context.Context, id string) (*client.DataProductR
 	return client.JSON[client.DataProductResponse](d.API.GetDataProductWithResponse(ctx, uid))
 }
 
-// Storage is an SCP data storage with whether the caller owns it.
+// Storage is a data storage of any kind with whether the caller owns it.
 type Storage struct {
-	client.SCPDataStorageResponse
+	client.DataStorageResponse
 	Owned bool
 }
 
 func (d *Deps) Storages(ctx context.Context) ([]Storage, error) {
-	mine, err := client.JSON[[]client.SCPDataStorageResponse](d.API.ListMySCPDataStoragesWithResponse(ctx))
+	mine, err := client.JSON[[]client.DataStorageResponse](d.API.ListMyDataStoragesWithResponse(ctx))
 	if err != nil {
 		return nil, err
 	}
-	shared, err := client.JSON[[]client.SCPDataStorageResponse](d.API.ListSCPDataStoragesSharedWithMeWithResponse(ctx))
+	shared, err := client.JSON[[]client.DataStorageResponse](d.API.ListDataStoragesSharedWithMeWithResponse(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +197,41 @@ func (d *Deps) Storages(ctx context.Context) ([]Storage, error) {
 		out = append(out, Storage{s, false})
 	}
 	return out, nil
+}
+
+// Storage returns the storage named id among those the caller can reach.
+func (d *Deps) Storage(ctx context.Context, id string) (*Storage, error) {
+	all, err := d.Storages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if all[i].DataId.String() == id {
+			return &all[i], nil
+		}
+	}
+	return nil, fmt.Errorf("storage %s is not one you own or that is shared with you; see list_data_storages", id)
+}
+
+// Location renders where a storage points: scp://user@host:port/root or s3://bucket/prefix.
+func (s *Storage) Location() string {
+	c := s.Config
+	str := func(k string) string { v, _ := c[k].(string); return v }
+	switch s.Kind {
+	case "S3":
+		loc := "s3://" + str("bucket") + "/" + str("prefix")
+		if e := str("endpoint"); e != "" {
+			loc += " at " + e
+		}
+		return loc
+	case "SCP":
+		host := str("host")
+		if p, ok := c["port"].(float64); ok && p != 22 {
+			host = fmt.Sprintf("%s:%d", host, int(p))
+		}
+		return "scp://" + str("loginUser") + "@" + host + str("rootPath")
+	}
+	return strings.ToLower(s.Kind) + "://"
 }
 
 func (d *Deps) Process(ctx context.Context, id string) (*client.ProcessResponse, error) {

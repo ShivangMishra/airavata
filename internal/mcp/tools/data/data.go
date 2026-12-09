@@ -37,7 +37,7 @@ import (
 // Register adds the data toolset.
 func Register(s *mcp.Server, d *tk.Deps) {
 	tk.Read(s, d, tk.Def{Name: "list_data_storages", Title: "List data storages",
-		Description: "List the SCP data storages you own and those shared with you: host, login user, and your permission."},
+		Description: "List the data storages you own and those shared with you: kind (SCP host or S3 bucket), where it points, and your permission."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in tk.PageArgs) (*mcp.CallToolResult, storagesOut, error) {
 			return listStorages(ctx, d, in)
 		})
@@ -49,13 +49,15 @@ func Register(s *mcp.Server, d *tk.Deps) {
 	tk.Write(s, d, tk.Def{Name: "register_dataset", Title: "Register a dataset",
 		Description: "Register a file or directory on a storage you can use as a data product with a name and description, so it can be a run input or shared. Asks the user to confirm."},
 		prepareRegister(d))
+	registerStorageTools(s, d)
 }
 
 type storageOut struct {
 	StorageID  string `json:"storage_id"`
 	Name       string `json:"name"`
-	Host       string `json:"host"`
-	LoginUser  string `json:"login_user,omitempty"`
+	Kind       string `json:"kind"`
+	Location   string `json:"location"`
+	Anonymous  bool   `json:"anonymous,omitempty"`
 	Owner      string `json:"owner,omitempty"`
 	Yours      bool   `json:"yours"`
 	Permission string `json:"permission,omitempty"`
@@ -72,12 +74,10 @@ func listStorages(ctx context.Context, d *tk.Deps, in tk.PageArgs) (*mcp.CallToo
 		return nil, storagesOut{}, err
 	}
 	var out []storageOut
-	for _, s := range all {
-		o := storageOut{StorageID: s.DataId.String(), Name: tk.Str(s.DataName), Host: tk.Str(s.HostName),
-			LoginUser: tk.Str(s.LoginUser), Owner: tk.Str(s.OwnerId), Yours: s.Owned}
-		if s.Port != nil {
-			o.Host = fmt.Sprintf("%s:%d", o.Host, *s.Port)
-		}
+	for i := range all {
+		s := &all[i]
+		o := storageOut{StorageID: s.DataId.String(), Name: tk.Str(s.DataName), Kind: s.Kind, Location: s.Location(),
+			Anonymous: s.Anonymous, Owner: tk.Str(s.OwnerId), Yours: s.Owned}
 		if s.Permission != nil {
 			o.Permission = string(*s.Permission)
 		}
@@ -154,7 +154,7 @@ func listProducts(ctx context.Context, d *tk.Deps, in productsIn) (*mcp.CallTool
 
 type registerIn struct {
 	StorageID   string `json:"storage_id" jsonschema:"storage id from list_data_storages"`
-	Path        string `json:"path" jsonschema:"absolute path of the file or directory on the storage"`
+	Path        string `json:"path" jsonschema:"on an SCP storage an absolute path, or one relative to its rootPath when it has one; on an S3 storage a key relative to its prefix, ending in / for a directory"`
 	IsFile      bool   `json:"is_file" jsonschema:"true for a file, false for a directory"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -167,31 +167,22 @@ type registeredOut struct {
 
 func prepareRegister(d *tk.Deps) tk.Prepare[registerIn, registeredOut] {
 	return func(ctx context.Context, _ string, in registerIn) (*tk.Proposal[registeredOut], error) {
-		clean := path.Clean(in.Path)
-		if !strings.HasPrefix(in.Path, "/") || strings.Contains(in.Path+"/", "/../") || strings.ContainsAny(in.Path, "\r\n") {
-			return nil, errors.New("path must be an absolute path on the storage, without '..' segments")
-		}
 		if strings.TrimSpace(in.Name) == "" {
 			return nil, errors.New("name is required")
 		}
-		storages, err := d.Storages(ctx)
+		storage, err := d.Storage(ctx, in.StorageID)
 		if err != nil {
 			return nil, err
 		}
-		var storage *tk.Storage
-		for i := range storages {
-			if storages[i].DataId.String() == in.StorageID {
-				storage = &storages[i]
-			}
-		}
-		if storage == nil {
-			return nil, fmt.Errorf("storage %s is not one you own or that is shared with you; see list_data_storages", in.StorageID)
+		clean, err := cleanPath(storage.Kind, in.Path, in.IsFile)
+		if err != nil {
+			return nil, err
 		}
 		kind := "directory"
 		if in.IsFile {
 			kind = "file"
 		}
-		msg := fmt.Sprintf("Register the %s %s on storage %q (%s) as data product %q, owned by you.", kind, clean, tk.Str(storage.DataName), tk.Str(storage.HostName), in.Name)
+		msg := fmt.Sprintf("Register the %s %s on storage %q (%s) as data product %q, owned by you.", kind, clean, tk.Str(storage.DataName), storage.Location(), in.Name)
 		if in.Description != "" {
 			msg += "\nDescription: " + in.Description
 		}
@@ -208,4 +199,25 @@ func prepareRegister(d *tk.Deps) tk.Prepare[registerIn, registeredOut] {
 			return registeredOut{DataProductID: id, Message: "Registered. Use data_product_id as a FILE input in plan_run, or share it with share_resource."}, []string{id}, nil
 		}}, nil
 	}
+}
+
+// cleanPath checks a product path as its storage kind will. An SCP path is left to the
+// server, which knows whether the storage has a rootPath it must be relative to.
+func cleanPath(kind, p string, isFile bool) (string, error) {
+	if strings.ContainsAny(p, "\r\n\x00") || strings.Contains("/"+p+"/", "/../") || strings.Contains("/"+p+"/", "/./") {
+		return "", errors.New("path may not contain '..' or '.' segments or control characters")
+	}
+	if kind == "SCP" {
+		if p == "" {
+			return "", errors.New("path is required")
+		}
+		return path.Clean(p), nil
+	}
+	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "//") {
+		return "", errors.New("path must be a key relative to the storage's prefix, with no leading '/' or empty segments")
+	}
+	if isFile == strings.HasSuffix(p, "/") {
+		return "", errors.New("on an object store a directory path ends in '/' and a file path does not")
+	}
+	return p, nil
 }
