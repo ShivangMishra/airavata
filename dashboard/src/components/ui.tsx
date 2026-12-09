@@ -252,9 +252,12 @@ export function statusTone(status: string | null | undefined): string {
   return (status && STATUS_TONE[status]) || "";
 }
 
+// Wire values shown under another name; the API's REGISTERD is a typo kept for compatibility.
+const STATUS_LABEL: Record<string, string> = { REGISTERD: "REGISTERED" };
+
 export function StatusBadge({ status }: { status: string | null | undefined }) {
   if (!status) return <span className="badge">—</span>;
-  return <span className={`badge ${statusTone(status)}`}>{status}</span>;
+  return <span className={`badge ${statusTone(status)}`}>{STATUS_LABEL[status] ?? status}</span>;
 }
 
 export function Id({ value }: { value: string | null | undefined }) {

@@ -317,16 +317,59 @@ export interface BatchDeployment {
 
 // Data
 
-export interface SCPDataStorage {
+export interface DataStorage {
   dataId: string;
   dataName: string | null;
   ownerId: string | null;
-  hostName: string | null;
-  port: number | null;
-  loginUser: string | null;
+  kind: string;
+  config: Record<string, unknown>;
   sshCredentialId: string | null;
   sshCredential: SSHCredential | null;
+  credentialId: string | null;
+  credential: Credential | null;
+  anonymous: boolean;
+  createdAt: number;
+  updatedAt: number;
   permission?: Permission;
+}
+
+export interface StorageKind {
+  kind: string;
+  credentialKinds: string[];
+  usesSshCredential: boolean;
+  configSchema: Record<string, unknown>;
+}
+
+export interface StorageVerifyResult {
+  ok: boolean;
+  error?: { class: string; message: string };
+  signedReads: boolean;
+  uploadPlans: boolean;
+}
+
+export interface StorageObjects {
+  objects: { path: string; size: number; modified?: number }[];
+  prefixes: string[];
+  nextPageToken?: string;
+}
+
+export interface SignedRequest {
+  url: string;
+  method: string;
+  headers?: Record<string, string>;
+  expiresAt: number;
+}
+
+export interface UploadPlan {
+  kind: "SINGLE_PUT" | "S3_MULTIPART" | "RELAY";
+  put?: SignedRequest;
+  uploadId?: string;
+  partSize?: number;
+  partCount?: number;
+  partsUrl?: string;
+  completeUrl?: string;
+  verifyUrl?: string;
+  contentUrl?: string;
 }
 
 export type ProvisionStatus =
@@ -347,7 +390,12 @@ export interface DataProduct {
   ownerId: string | null;
   dataStorageId: string | null;
   dataStorageType: string;
+  computeConfigId?: string | null;
   createdAt: number;
+  sizeBytes?: number;
+  checksum?: string;
+  versionId?: string;
+  verifiedAt?: number;
   permission?: Permission;
 }
 

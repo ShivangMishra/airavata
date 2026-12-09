@@ -25,14 +25,16 @@ export default function OverviewPage() {
   const { current } = useInteractiveAuth();
   const names = useDeploymentNames();
   const counts = useResource(async () => {
-    const [credentials, clusters, configs, storages, templates, products] = await Promise.all([
+    const [sshCredentials, accessKeys, clusters, configs, storages, templates, products] = await Promise.all([
       count("/api/v1/ssh-credentials")(),
+      count("/api/v1/credentials")(),
       count("/api/v1/slurm-clusters")(),
       count("/api/v1/slurm-cluster-configs/me")(),
-      count("/api/v1/scp-data-storages/me")(),
+      count("/api/v1/data-storages/me")(),
       count("/api/v1/application-templates")(),
       count("/api/v1/data-products/me")(),
     ]);
+    const credentials = sshCredentials === null && accessKeys === null ? null : (sshCredentials ?? 0) + (accessKeys ?? 0);
     return { credentials, clusters, configs, storages, templates, products };
   });
   const recent = useResource(async () => (await withStatuses(await api.get<Process[]>("/api/v1/processes/me"))).slice(0, 8), [], 10_000);
@@ -54,7 +56,7 @@ export default function OverviewPage() {
       )}
 
       <div className="grid-stats">
-        <Stat label="SSH credentials" href="/credentials/" value={c?.credentials} />
+        <Stat label="Credentials" href="/credentials/" value={c?.credentials} />
         <Stat label="Clusters" href="/compute/" value={c?.clusters} />
         <Stat label="My cluster configs" href="/compute/" value={c?.configs} />
         <Stat label="My storages" href="/storages/" value={c?.storages} />

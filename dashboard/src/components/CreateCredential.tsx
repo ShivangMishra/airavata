@@ -6,28 +6,43 @@ import { useAction } from "@/lib/hooks";
 import type { SSHCredential, SSHCredentialRequest } from "@/lib/types";
 import { Alert, Field, Modal } from "./ui";
 
-export function CreateCredential({ onClose, onCreated }: { onClose: () => void; onCreated: (c: SSHCredential) => void }) {
+// CreateCredential registers an SSH keypair, or edits an existing one; on edit a blank
+// private key or passphrase keeps the stored one.
+export function CreateCredential({
+  existing,
+  onClose,
+  onCreated,
+}: {
+  existing?: SSHCredential;
+  onClose: () => void;
+  onCreated: (c: SSHCredential) => void;
+}) {
   const [form, setForm] = useState<SSHCredentialRequest>({
-    sshCredentialName: "",
-    publicKey: "",
+    sshCredentialName: existing?.sshCredentialName ?? "",
+    publicKey: existing?.publicKey ?? "",
     privateKey: "",
     passphrase: null,
-    fullInteractive: false,
+    fullInteractive: existing?.fullInteractive ?? false,
   });
   const save = useAction(async () => {
-    onCreated(await api.post<SSHCredential>("/api/v1/ssh-credentials", { ...form, passphrase: form.passphrase || null }));
+    const body = { ...form, privateKey: form.privateKey || null, passphrase: form.passphrase || null };
+    onCreated(
+      existing
+        ? await api.put<SSHCredential>(`/api/v1/ssh-credentials/${existing.sshCredentialId}`, body)
+        : await api.post<SSHCredential>("/api/v1/ssh-credentials", body),
+    );
   });
   const set = (patch: Partial<SSHCredentialRequest>) => setForm((f) => ({ ...f, ...patch }));
 
   return (
     <Modal
-      title="Register SSH credential"
+      title={existing ? `Edit ${existing.sshCredentialName}` : "Register SSH credential"}
       onClose={onClose}
       footer={
         <>
           <button onClick={onClose}>Cancel</button>
           <button className="primary" disabled={save.busy} onClick={() => void save.run()}>
-            {save.busy ? "Saving…" : "Register"}
+            {save.busy ? "Saving…" : existing ? "Save" : "Register"}
           </button>
         </>
       }
@@ -44,14 +59,14 @@ export function CreateCredential({ onClose, onCreated }: { onClose: () => void; 
             placeholder="ssh-ed25519 AAAA… user@host"
           />
         </Field>
-        <Field label="Private key">
+        <Field label="Private key" hint={existing ? "leave blank to keep the stored key" : undefined}>
           <textarea
             value={form.privateKey ?? ""}
             onChange={(e) => set({ privateKey: e.target.value })}
             placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
           />
         </Field>
-        <Field label="Passphrase" hint="optional">
+        <Field label="Passphrase" hint={existing ? "leave blank to keep the stored one" : "optional"}>
           <input
             type="password"
             autoComplete="new-password"

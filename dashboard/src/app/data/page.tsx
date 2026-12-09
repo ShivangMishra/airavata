@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { RegisterProduct } from "@/components/RegisterProduct";
+import { ShareDialog } from "@/components/ShareDialog";
 import {
   Alert,
   Card,
@@ -14,17 +15,22 @@ import {
   Tabs,
 } from "@/components/ui";
 import { api, errorText, tryGet } from "@/lib/api";
+import { downloadProduct } from "@/lib/download";
 import { useResource } from "@/lib/hooks";
 import { useSession } from "@/lib/session";
-import type { DataProduct, SCPDataStorage } from "@/lib/types";
+import { myStorages, storageLocation } from "@/lib/storage";
+import { uploadContent } from "@/lib/upload";
+import type { DataProduct, DataStorage, SlurmClusterConfig } from "@/lib/types";
 
 type Tab = "mine" | "shared" | "all";
 
 export default function DataPage() {
-  const { isAdmin } = useSession();
+  const { isAdmin, me } = useSession();
   const [tab, setTab] = useState<Tab>("mine");
   const [filter, setFilter] = useState("");
   const [registering, setRegistering] = useState(false);
+  const [editing, setEditing] = useState<DataProduct | null>(null);
+  const [sharing, setSharing] = useState<DataProduct | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,17 +39,71 @@ export default function DataPage() {
     if (tab === "shared") return api.get<DataProduct[]>("/api/v1/data-products/shared-with-me");
     return (await tryGet<DataProduct[]>("/api/v1/data-products")) ?? [];
   }, [tab]);
-  const storages = useResource(async () => {
-    const [mine, shared] = await Promise.all([
-      api.get<SCPDataStorage[]>("/api/v1/scp-data-storages/me"),
-      api.get<SCPDataStorage[]>("/api/v1/scp-data-storages/shared-with-me"),
+  const storages = useResource(myStorages);
+  const allStorages = useResource(
+    () => (isAdmin ? tryGet<DataStorage[]>("/api/v1/data-storages") : Promise.resolve(null)),
+    [isAdmin],
+  );
+  const clusterConfigs = useResource(async () => {
+    const [mine, shared, all] = await Promise.all([
+      api.get<SlurmClusterConfig[]>("/api/v1/slurm-cluster-configs/me"),
+      api.get<SlurmClusterConfig[]>("/api/v1/slurm-cluster-configs/shared-with-me"),
+      isAdmin ? tryGet<SlurmClusterConfig[]>("/api/v1/slurm-cluster-configs") : Promise.resolve(null),
     ]);
-    return [...mine, ...shared];
-  });
-  const storageName = useMemo(() => {
-    const m = new Map(storages.data?.map((s) => [s.dataId, `${s.dataName ?? "storage"} (${s.hostName})`]));
-    return (id: string | null) => (id ? (m.get(id) ?? null) : null);
-  }, [storages.data]);
+    return [...mine, ...shared, ...(all ?? [])];
+  }, [isAdmin]);
+  const storageNames = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of [...(storages.data ?? []), ...(allStorages.data ?? [])]) {
+      m.set(s.dataId, `${s.dataName ?? "storage"} (${storageLocation(s)})`);
+    }
+    return m;
+  }, [storages.data, allStorages.data]);
+  const clusterNames = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const c of clusterConfigs.data ?? []) {
+      const host = c.slurmCluster?.headnodeHost ? `${c.loginUser}@${c.slurmCluster.headnodeHost}` : c.loginUser;
+      m.set(c.slurmClusterConfigId, `Cluster: ${c.name || c.slurmCluster?.clusterName || "cluster"} (${host})`);
+    }
+    return m;
+  }, [clusterConfigs.data]);
+  const storageLabel = (p: DataProduct) => {
+    if (!p.dataStorageId) return null;
+    if (p.dataStorageType === "HPC") {
+      const name = clusterNames.get(p.dataStorageId);
+      if (name) return name;
+      return (
+        <span className="row">
+          <span>Cluster (not shared)</span>
+          <Id value={p.dataStorageId} />
+        </span>
+      );
+    }
+    const name = storageNames.get(p.dataStorageId);
+    if (name) return name;
+    return (
+      <span className="row">
+        <span>{p.dataStorageType || "Storage"} (not shared)</span>
+        <Id value={p.dataStorageId} />
+      </span>
+    );
+  };
+  // An anonymous storage cannot be written, nor can the caller's own product on a storage
+  // shared with them READ-only; anything else is left to the server.
+  const readOnly = useMemo(
+    () =>
+      new Set([...(storages.data ?? []), ...(allStorages.data ?? [])].filter((s) => s.anonymous).map((s) => s.dataId)),
+    [storages.data, allStorages.data],
+  );
+  const readShared = useMemo(
+    () => new Set(storages.data?.filter((s) => s.permission === "READ").map((s) => s.dataId)),
+    [storages.data],
+  );
+  const canUpload = (p: DataProduct) =>
+    p.isFile &&
+    canWrite(p) &&
+    !readOnly.has(p.dataStorageId ?? "") &&
+    !(p.ownerId === me?.userId && readShared.has(p.dataStorageId ?? ""));
 
   const rows = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -58,10 +118,21 @@ export default function DataPage() {
     setError(null);
     setNotice(`Downloading ${p.dataName ?? p.path}…`);
     try {
-      await api.download(`/api/v1/data-products/${p.dataId}/content`, p.path?.split("/").pop() || p.dataId);
+      await downloadProduct(p);
       setNotice(null);
     } catch (e) {
       setNotice(null);
+      setError(errorText(e));
+    }
+  };
+
+  const verify = async (p: DataProduct) => {
+    setError(null);
+    try {
+      const out = await api.post<DataProduct>(`/api/v1/data-products/${p.dataId}/verify`);
+      setNotice(`Verified ${out.dataName ?? out.path}: ${out.sizeBytes ?? 0} bytes${out.checksum ? `, ${out.checksum}` : ""}.`);
+      await products.reload();
+    } catch (e) {
       setError(errorText(e));
     }
   };
@@ -87,7 +158,7 @@ export default function DataPage() {
         ]}
       />
       <Alert kind="info">{notice}</Alert>
-      <Alert>{products.error || error}</Alert>
+      <Alert>{products.error || storages.error || allStorages.error || clusterConfigs.error || error}</Alert>
       <Card
         flush
         title={
@@ -126,7 +197,7 @@ export default function DataPage() {
                   <code className="truncate" style={{ maxWidth: 320 }} title={p.path ?? ""}>
                     {p.path}
                   </code>
-                  <div className="small muted">{storageName(p.dataStorageId) ?? <Id value={p.dataStorageId} />}</div>
+                  <div className="small muted">{storageLabel(p)}</div>
                 </div>
               ),
             },
@@ -143,7 +214,22 @@ export default function DataPage() {
                       Download
                     </button>
                   )}
-                  {p.isFile && canWrite(p) && <UploadButton product={p} onDone={() => void products.reload()} onError={setError} />}
+                  {p.isFile && canWrite(p) && (
+                    <button className="small" onClick={() => void verify(p)}>
+                      Verify
+                    </button>
+                  )}
+                  {canUpload(p) && <UploadButton product={p} onDone={() => void products.reload()} onError={setError} />}
+                  {canWrite(p) && p.dataStorageType !== "HPC" && (
+                    <button className="small" onClick={() => setEditing(p)}>
+                      Edit
+                    </button>
+                  )}
+                  {tab !== "shared" && (
+                    <button className="small" onClick={() => setSharing(p)}>
+                      Share
+                    </button>
+                  )}
                   {tab !== "shared" && (
                     <ConfirmButton
                       onConfirm={async () => {
@@ -168,12 +254,37 @@ export default function DataPage() {
       {registering && (
         <RegisterProduct
           storages={storages.data ?? []}
-          onClose={() => setRegistering(false)}
+          onClose={() => {
+            setRegistering(false);
+            void products.reload();
+          }}
           onCreated={() => {
             setRegistering(false);
             setTab("mine");
             void products.reload();
           }}
+        />
+      )}
+      {editing && (
+        <RegisterProduct
+          existing={editing}
+          storages={storages.data ?? []}
+          onClose={() => setEditing(null)}
+          onCreated={() => {
+            setEditing(null);
+            void products.reload();
+          }}
+        />
+      )}
+      {sharing && (
+        <ShareDialog
+          title={sharing.dataName || sharing.path || sharing.dataId}
+          resourcePath={`/api/v1/data-products/${sharing.dataId}`}
+          permissionHelp={{
+            READ: "can download it and stage it as a run input.",
+            WRITE: "can also overwrite its content, edit its details, and stage run outputs to it.",
+          }}
+          onClose={() => setSharing(null)}
         />
       )}
     </div>
@@ -191,6 +302,7 @@ function UploadButton({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
   return (
     <>
       <input
@@ -204,12 +316,13 @@ function UploadButton({
           setBusy(true);
           onError(null);
           try {
-            await api.upload(`/api/v1/data-products/${product.dataId}/content`, file);
+            await uploadContent(product.dataId, file, setProgress);
             onDone();
           } catch (err) {
             onError(errorText(err));
           } finally {
             setBusy(false);
+            setProgress(null);
           }
         }}
       />
@@ -219,7 +332,7 @@ function UploadButton({
         title={`Upload to ${product.path}`}
         onClick={() => input.current?.click()}
       >
-        {busy ? "Uploading…" : "Upload"}
+        {busy ? `Uploading…${progress !== null && progress < 1 ? ` ${Math.floor(progress * 100)}%` : ""}` : "Upload"}
       </button>
     </>
   );

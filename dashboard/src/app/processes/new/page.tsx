@@ -13,18 +13,29 @@ import { Alert, Card, Field, PageHead, strOrNull } from "@/components/ui";
 import { api, ApiError, errorText } from "@/lib/api";
 import { useDeploymentNames } from "@/lib/catalog";
 import { useResource } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
+import { myStorages } from "@/lib/storage";
 import {
   isFileType,
   type BatchDeployment,
   type DataProduct,
   type InputType,
   type Process,
-  type SCPDataStorage,
   type SlurmCluster,
   type SlurmClusterConfig,
   type TemplateInput,
   type TemplateOutput,
 } from "@/lib/types";
+
+// listIds splits the comma-joined product ids a FILE_LIST picker keeps.
+function listIds(raw: string): string[] {
+  return raw.split(",").filter((id) => id !== "");
+}
+
+// fileValue encodes a data input: a product id, or {"values": [ids]} for a FILE_LIST.
+function fileValue(type: InputType | null, raw: string): string {
+  return type === "FILE_LIST" ? JSON.stringify({ values: listIds(raw) }) : raw;
+}
 
 // scalarValue encodes a non-file input the way the run section expects it: a JSON
 // document with a single "value". An empty box sends null, so the declared default
@@ -39,6 +50,7 @@ function scalarValue(type: InputType | null, raw: string): string | null {
 
 export default function NewProcessPage() {
   const router = useRouter();
+  const { me } = useSession();
   const names = useDeploymentNames();
   const deployments = useResource(() => api.get<BatchDeployment[]>("/api/v1/slurm-deployments"));
   const configs = useResource(async () => {
@@ -55,13 +67,7 @@ export default function NewProcessPage() {
     ]);
     return [...mine, ...shared];
   });
-  const storages = useResource(async () => {
-    const [mine, shared] = await Promise.all([
-      api.get<SCPDataStorage[]>("/api/v1/scp-data-storages/me"),
-      api.get<SCPDataStorage[]>("/api/v1/scp-data-storages/shared-with-me"),
-    ]);
-    return [...mine, ...shared];
-  });
+  const storages = useResource(myStorages);
 
   const clusters = useResource(() => api.get<SlurmCluster[]>("/api/v1/slurm-clusters"));
   const cluster = (d?: BatchDeployment) => clusters.data?.find((c) => c.slurmClusterId === d?.slurmClusterId);
@@ -77,7 +83,7 @@ export default function NewProcessPage() {
   );
   const [busy, setBusy] = useState<"create" | "launch" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<Process | null>(null);
+  const [created, setCreated] = useState<{ process: Process; payload: string } | null>(null);
 
   const deployment = names.deployment(deploymentId);
   const template = names.template(deployment?.templateId);
@@ -100,32 +106,44 @@ export default function NewProcessPage() {
     setConfigId("");
   };
 
+  const buildPayload = () => {
+    if (!template) return "";
+    return JSON.stringify({
+      processType: "BATCH_JOB",
+      batchProcess: {
+        deploymentId,
+        slurmClusterConfigId: configId,
+        baseWorkDir: strOrNull(baseWorkDir),
+        batchJobConfig: toBatchJobConfig(jobConfig),
+        // An optional data input left blank is not mapped: launch stages only what is mapped.
+        inputMappings: template.inputs
+          .filter((i) => !isFileType(i.inputType) || i.required || (inputs[i.inputId!] ?? "") !== "")
+          .map((i) => ({
+            templateInputId: i.inputId,
+            value: isFileType(i.inputType)
+              ? fileValue(i.inputType, inputs[i.inputId!] ?? "")
+              : scalarValue(i.inputType, inputs[i.inputId!] ?? ""),
+          })),
+        outputMappings: template.outputs
+          .filter((o) => outputs[o.outputId!])
+          .map((o) => ({ templateOutputId: o.outputId, value: outputs[o.outputId!] })),
+      },
+    });
+  };
+  const currentPayload = buildPayload();
+  const pendingProcess = created && created.payload === currentPayload ? created.process : null;
+
   const submit = async (launch: boolean) => {
     if (!deployment || !template) return;
     setBusy(launch ? "launch" : "create");
     setError(null);
     try {
       // A process created on an earlier attempt whose launch failed is launched again
-      // rather than created twice.
+      // unless the form has been edited since.
       const proc =
-        created ??
-        (await api.post<Process>("/api/v1/processes", {
-          processType: "BATCH_JOB",
-          batchProcess: {
-            deploymentId,
-            slurmClusterConfigId: configId,
-            baseWorkDir: strOrNull(baseWorkDir),
-            batchJobConfig: toBatchJobConfig(jobConfig),
-            inputMappings: template.inputs.map((i) => ({
-              templateInputId: i.inputId,
-              value: isFileType(i.inputType) ? strOrNull(inputs[i.inputId!] ?? "") : scalarValue(i.inputType, inputs[i.inputId!] ?? ""),
-            })),
-            outputMappings: template.outputs
-              .filter((o) => outputs[o.outputId!])
-              .map((o) => ({ templateOutputId: o.outputId, value: outputs[o.outputId!] })),
-          },
-        }));
-      setCreated(proc);
+        pendingProcess ??
+        (await api.post<Process>("/api/v1/processes", JSON.parse(currentPayload)));
+      setCreated({ process: proc, payload: currentPayload });
       if (launch) await api.post(`/api/v1/processes/${proc.processId}/launch`);
       router.push(`/processes/view/?id=${proc.processId}`);
     } catch (e) {
@@ -135,21 +153,49 @@ export default function NewProcessPage() {
     }
   };
 
-  const productOptions = (type: string | null) =>
-    (products.data ?? []).filter((p) => (type === "FILE" ? p.isFile : type ? !p.isFile || type === "FILE_LIST" : true));
+  // A FILE_LIST input lists files; a FILE_LIST output is collected into one directory.
+  const wantsFile = (kind: "input" | "output", type: string | null) =>
+    type === "FILE" || (kind === "input" && type === "FILE_LIST");
+  // An output overwrites its product, so launch needs WRITE on it, and WRITE on its storage
+  // for the caller or the product's owner: not an anonymous storage, nor the caller's own
+  // product on a storage shared with them READ-only.
+  const unwritable = (p: DataProduct) => {
+    const s = storages.data?.find((x) => x.dataId === p.dataStorageId);
+    return !!s && (s.anonymous || (s.permission === "READ" && p.ownerId === me?.userId));
+  };
+  const productOptions = (kind: "input" | "output", type: string | null) =>
+    (products.data ?? []).filter(
+      (p) =>
+        (type ? p.isFile === wantsFile(kind, type) : true) &&
+        (kind === "input" || (p.permission !== "READ" && !unwritable(p))),
+    );
 
   const productPicker = (kind: "input" | "output", id: string, type: string | null, value: string, set: (v: string) => void) => (
     <div className="row" style={{ flexWrap: "nowrap" }}>
-      <select value={value} onChange={(e) => set(e.target.value)}>
-        <option value="">{kind === "input" ? "Select a data product…" : "Not collected"}</option>
-        {kind === "output" && type === "FILE" && <option value="TRACK_IN_PLACE">Track in place (no copy)</option>}
-        {productOptions(type).map((p) => (
-          <option key={p.dataId} value={p.dataId}>
-            {p.dataName} — {p.path}
-          </option>
-        ))}
-      </select>
-      <button type="button" className="small" onClick={() => setRegisterFor({ kind, id, isFile: type === "FILE" })}>
+      {kind === "input" && type === "FILE_LIST" ? (
+        <select
+          multiple
+          value={listIds(value)}
+          onChange={(e) => set(Array.from(e.target.selectedOptions, (o) => o.value).join(","))}
+        >
+          {productOptions(kind, type).map((p) => (
+            <option key={p.dataId} value={p.dataId}>
+              {p.dataName} — {p.path}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <select value={value} onChange={(e) => set(e.target.value)}>
+          <option value="">{kind === "input" ? "Select a data product…" : "Not collected"}</option>
+          {kind === "output" && type === "FILE" && <option value="TRACK_IN_PLACE">Track in place (no copy)</option>}
+          {productOptions(kind, type).map((p) => (
+            <option key={p.dataId} value={p.dataId}>
+              {p.dataName} — {p.path}
+            </option>
+          ))}
+        </select>
+      )}
+      <button type="button" className="small" onClick={() => setRegisterFor({ kind, id, isFile: wantsFile(kind, type) })}>
         New…
       </button>
     </div>
@@ -203,17 +249,27 @@ export default function NewProcessPage() {
     );
   };
 
-  const ready = deployment && template && configId && jobConfig.allocation.trim() && jobConfig.wallTimeMinutes;
+  const inputsReady =
+    template?.inputs.every((i) => {
+      if (!i.required) return true;
+      const v = inputs[i.inputId!] ?? "";
+      if (isFileType(i.inputType)) {
+        return i.inputType === "FILE_LIST" ? listIds(v).length > 0 : v.trim() !== "";
+      }
+      return v.trim() !== "" || (i.defaultValue !== null && i.defaultValue !== "");
+    }) ?? false;
+
+  const ready = deployment && template && configId && jobConfig.allocation.trim() && jobConfig.wallTimeMinutes && inputsReady;
 
   return (
     <div className="stack">
       <PageHead title="New process" sub="Pick a deployed application, fill in its inputs, and submit it to a cluster." />
-      <Alert>{deployments.error || configs.error || products.error}</Alert>
+      <Alert>{deployments.error || configs.error || products.error || storages.error || clusters.error}</Alert>
 
       <Card title="1. Application">
         <div className="form-grid">
           <Field label="Deployment">
-            <select value={deploymentId} onChange={(e) => chooseDeployment(e.target.value)} disabled={!!created}>
+            <select value={deploymentId} onChange={(e) => chooseDeployment(e.target.value)}>
               <option value="">Select an application…</option>
               {deployments.data?.map((d) => (
                 <option key={d.deploymentId} value={d.deploymentId}>
@@ -227,7 +283,7 @@ export default function NewProcessPage() {
             label="Cluster config"
             hint={deployment && eligibleConfigs.length === 0 ? "you have no login on this deployment's cluster" : "the login this run submits as"}
           >
-            <select value={configId} onChange={(e) => setConfigId(e.target.value)} disabled={!deployment || !!created}>
+            <select value={configId} onChange={(e) => setConfigId(e.target.value)} disabled={!deployment}>
               <option value="">Select…</option>
               {eligibleConfigs.map((c) => (
                 <option key={c.slurmClusterConfigId} value={c.slurmClusterConfigId}>
@@ -241,7 +297,6 @@ export default function NewProcessPage() {
               value={baseWorkDir}
               onChange={(e) => setBaseWorkDir(e.target.value)}
               placeholder={config?.workRoot}
-              disabled={!!created}
             />
           </Field>
         </div>
@@ -284,18 +339,18 @@ export default function NewProcessPage() {
         </>
       )}
 
-      {created && (
+      {pendingProcess && (
         <Alert kind="warn">
-          Process <code>{created.processId}</code> was created but not launched. Launch it again below, or open it from
+          Process <code>{pendingProcess.processId}</code> was created but not launched. Launch it again below, edit the form to create a new one, or open it from
           the processes list.
         </Alert>
       )}
       <Alert>{error}</Alert>
       <div className="row">
         <button className="primary" disabled={!ready || !!busy} onClick={() => void submit(true)}>
-          {busy === "launch" ? "Launching…" : created ? "Launch" : "Create and launch"}
+          {busy === "launch" ? "Launching…" : pendingProcess ? "Launch" : "Create and launch"}
         </button>
-        {!created && (
+        {!pendingProcess && (
           <button disabled={!ready || !!busy} onClick={() => void submit(false)}>
             {busy === "create" ? "Creating…" : "Create only"}
           </button>
@@ -306,12 +361,17 @@ export default function NewProcessPage() {
         <RegisterProduct
           storages={storages.data ?? []}
           isFile={registerFor.isFile}
-          onClose={() => setRegisterFor(null)}
+          onClose={() => {
+            setRegisterFor(null);
+            void products.reload();
+          }}
           onCreated={(p) => {
             const target = registerFor;
             setRegisterFor(null);
             void products.reload().then(() => {
-              if (target.kind === "input") setInputs((x) => ({ ...x, [target.id]: p.dataId }));
+              const list = template?.inputs.find((i) => i.inputId === target.id)?.inputType === "FILE_LIST";
+              if (target.kind === "input")
+                setInputs((x) => ({ ...x, [target.id]: list ? [...listIds(x[target.id] ?? ""), p.dataId].join(",") : p.dataId }));
               else setOutputs((x) => ({ ...x, [target.id]: p.dataId }));
             });
           }}

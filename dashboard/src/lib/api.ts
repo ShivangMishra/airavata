@@ -182,10 +182,9 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   },
 
+  // A raw body carries Content-Length, so the server can size the parts of a large upload.
   async upload<T>(path: string, file: File): Promise<T> {
-    const form = new FormData();
-    form.append("file", file);
-    const res = await raw("PUT", path, { body: form });
+    const res = await raw("PUT", path, { body: file, headers: { "Content-Type": "application/octet-stream" } });
     return (await res.json()) as T;
   },
 };

@@ -36,7 +36,7 @@ const NAV_GROUPS: NavGroup[] = [
     heading: "Compute",
     items: [
       { href: "/compute/", label: "Compute clusters", icon: "server" },
-      { href: "/credentials/", label: "SSH credentials", icon: "key" },
+      { href: "/credentials/", label: "Credentials", icon: "key" },
       { href: "/interactive-auth/", label: "Interactive auth", icon: "shield" },
     ],
   },

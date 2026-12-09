@@ -2,11 +2,14 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useRef, useState } from "react";
+import { BrowseStorage } from "@/components/BrowseStorage";
 import { Alert, Card, formatTime, Id, PageHead, StatusBadge, statusTone, Table, Tabs } from "@/components/ui";
 import { api, errorText, tryGet } from "@/lib/api";
 import { useDeploymentNames } from "@/lib/catalog";
+import { downloadProduct } from "@/lib/download";
 import { useResource } from "@/lib/hooks";
+import { storageLocation } from "@/lib/storage";
 import {
   isFileType,
   type DataProduct,
@@ -14,7 +17,7 @@ import {
   type ProcessStatus,
   type ProcessWorkflow,
   type ProcessWorkflowType,
-  type SCPDataStorage,
+  type DataStorage,
   type SlurmClusterConfig,
   type Task,
   type TaskStatus,
@@ -167,6 +170,8 @@ function ProcessView() {
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const missingProducts = useRef<{ processId: string; ids: Set<string> }>({ processId: id, ids: new Set() });
+  if (missingProducts.current.processId !== id) missingProducts.current = { processId: id, ids: new Set() };
   const endpoints = useEndpoints(
     detail.data?.tasks[STAGING] ?? null,
     detail.data?.process.batchProcess?.slurmClusterConfigId,
@@ -340,6 +345,7 @@ function ProcessView() {
               )}
               {bp ? (
                 <Mappings
+                  missingIds={missingProducts.current.ids}
                   inputs={bp.inputMappings.map((m) => {
                     const decl = template?.inputs.find((i) => i.inputId === m.templateInputId);
                     return { key: m.templateInputMappingId ?? m.templateInputId!, name: decl?.inputName, type: decl?.inputType, value: m.value };
@@ -509,7 +515,7 @@ function ProcessView() {
 // endpoint is a registered storage; an HPC endpoint is a cluster config, reached
 // through the cluster's head node.
 interface Endpoint {
-  kind: "SCP" | "HPC";
+  kind: string;
   name: string;
   address: string;
 }
@@ -531,7 +537,7 @@ const endpointKey = (type: unknown, id: unknown) => `${String(type)}:${String(id
 
 // EndpointName names an endpoint, or says why it cannot: undefined while it loads or
 // when there is no id, null when the viewer may not read it.
-function EndpointName({ endpoint, id }: { endpoint: Endpoint | null | undefined; id: unknown }) {
+function EndpointName({ endpoint, id, uri }: { endpoint: Endpoint | null | undefined; id: unknown; uri?: string | null }) {
   if (endpoint)
     return (
       <>
@@ -539,8 +545,11 @@ function EndpointName({ endpoint, id }: { endpoint: Endpoint | null | undefined;
         {endpoint.address && <code className="small muted">{endpoint.address}</code>}
       </>
     );
+  // The task's display URI survives the storage being unshared or deleted.
   if (endpoint === null)
-    return (
+    return uri ? (
+      <code className="small muted">{uri}</code>
+    ) : (
       <span className="small muted">
         Not visible to you · <Id value={String(id)} />
       </span>
@@ -627,8 +636,8 @@ function useEndpoints(tasks: Task[] | null, clusterConfigId: string | null | und
               },
             );
           } else {
-            const s = await tryGet<SCPDataStorage>(`/api/v1/scp-data-storages/${id}`);
-            out.set(key, s && { kind: "SCP", name: s.dataName || "Storage", address: address(s.loginUser, s.hostName, s.port) });
+            const s = await tryGet<DataStorage>(`/api/v1/data-storages/${id}`);
+            out.set(key, s && { kind: s.kind, name: s.dataName || "Storage", address: storageLocation(s) });
           }
         } catch {
           out.set(key, null);
@@ -660,17 +669,27 @@ function routeLabel(task: Task, endpoints: Map<string, Endpoint | null>): string
   return `${name(task.sourceDataStorageType, task.sourceDataStorageId)} → ${name(task.destinationDataStorageType, task.destinationDataStorageId)}`;
 }
 
+// uriKind reads a storage's kind from a task's display URI (s3://… or scp://…).
+function uriKind(uri: string | null): string | null {
+  if (uri?.startsWith("s3://")) return "S3";
+  if (uri?.startsWith("scp://")) return "SCP";
+  return null;
+}
+
 function Transfer({ task, endpoints }: { task: Task; endpoints: Map<string, Endpoint | null> }) {
+  const storageUri = typeof task.storageUri === "string" ? task.storageUri : null;
   const side = (label: string, type: unknown, id: unknown, path: unknown) => {
     const ep = id ? endpoints.get(endpointKey(type, id)) : undefined;
     const list = paths(path);
+    // Only the storage side of a planned task has a display URI.
+    const uri = type === "HPC" || id !== task.dataStorageId ? null : storageUri;
     return (
       <div className="endpoint">
         <div className="endpoint-label">{label}</div>
         <div className="endpoint-body">
           <div className="row">
-            <span className="badge">{type === "HPC" ? "Cluster" : String(type ?? "?")}</span>
-            <EndpointName endpoint={ep} id={id} />
+            <span className="badge">{type === "HPC" ? "Cluster" : (ep?.kind ?? uriKind(uri) ?? "Storage")}</span>
+            <EndpointName endpoint={ep} id={id} uri={uri} />
           </div>
           {list.length === 0 ? (
             <span className="small muted">No path</span>
@@ -809,21 +828,49 @@ interface MappingRow {
   value: string | null;
 }
 
+// productIds reads a data mapping's product ids: one id, or {"values": [ids]} for a FILE_LIST input.
+function productIds(m: MappingRow): string[] {
+  if (!m.value || m.value === "TRACK_IN_PLACE" || !isFileType(m.type as never)) return [];
+  const text = m.value.trim();
+  if (!text.startsWith("{") && !text.startsWith("[")) return [text];
+  try {
+    const doc = JSON.parse(text);
+    const values: unknown = Array.isArray(doc) ? doc : doc?.values;
+    return Array.isArray(values) ? values.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 // Mappings lists the run's inputs and outputs. A file mapping's value is a data
-// product id, shown as that product, with a download for file outputs.
-function Mappings({ inputs, outputs }: { inputs: MappingRow[]; outputs: MappingRow[] }) {
-  const ids = [...inputs, ...outputs].filter((m) => isFileType(m.type as never) && m.value).map((m) => m.value!);
+// product id (a list of them for a FILE_LIST input), shown as those products.
+function Mappings({ inputs, outputs, missingIds }: { inputs: MappingRow[]; outputs: MappingRow[]; missingIds: Set<string> }) {
+  const ids = [...inputs, ...outputs].flatMap(productIds);
+  const fetchIds = ids.filter((id) => !missingIds.has(id));
   const products = useResource(
     async () => {
-      const found = await Promise.all(ids.map((id) => tryGet<DataProduct>(`/api/v1/data-products/${id}`).catch(() => null)));
+      const found = await Promise.all(
+        fetchIds.map(async (id) => {
+          try {
+            const p = await tryGet<DataProduct>(`/api/v1/data-products/${id}`);
+            if (!p) missingIds.add(id);
+            return p;
+          } catch {
+            missingIds.add(id);
+            return null;
+          }
+        }),
+      );
       return new Map(found.filter((p): p is DataProduct => !!p).map((p) => [p.dataId, p]));
     },
-    [ids.join(",")],
+    [fetchIds.join(",")],
   );
   const [error, setError] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState<DataProduct | null>(null);
 
   const render = (m: MappingRow) => {
     if (!m.value) return <span className="muted">—</span>;
+    if (m.value === "TRACK_IN_PLACE") return <span className="badge">Track in place</span>;
     if (!isFileType(m.type as never)) {
       try {
         const doc = JSON.parse(m.value);
@@ -833,13 +880,40 @@ function Mappings({ inputs, outputs }: { inputs: MappingRow[]; outputs: MappingR
       }
       return <code>{m.value}</code>;
     }
-    const p = products.data?.get(m.value);
-    if (!p) return <Id value={m.value} />;
+    const ids = productIds(m);
+    if (ids.length === 0) return <code>{m.value}</code>;
+    return <div className="stack">{ids.map((id) => product(id, ids.length > 1))}</div>;
+  };
+
+  const downloadFile = async (p: DataProduct) => {
+    setError(null);
+    try {
+      await downloadProduct(p);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const product = (id: string, inlineActions = false) => {
+    const p = products.data?.get(id);
+    if (!p) {
+      return (
+        <span key={id} className="row">
+          <Id value={id} />
+          {(products.data || missingIds.has(id)) && <span className="small muted">(unavailable)</span>}
+        </span>
+      );
+    }
     return (
-      <div className="product">
+      <div key={id} className="product">
         <div className="row">
           <strong>{p.dataName}</strong>
           {p.provisionStatus !== "PROVISIONED" && <StatusBadge status={p.provisionStatus} />}
+          {inlineActions && p.isFile && (
+            <button className="small" onClick={() => void downloadFile(p)}>
+              Download
+            </button>
+          )}
         </div>
         {p.path && (
           <code className="small muted truncate" title={p.path}>
@@ -850,24 +924,25 @@ function Mappings({ inputs, outputs }: { inputs: MappingRow[]; outputs: MappingR
     );
   };
 
-  const download = (m: MappingRow) => {
-    const p = m.value ? products.data?.get(m.value) : undefined;
-    if (!p?.isFile) return null;
-    return (
-      <button
-        className="small"
-        onClick={async () => {
-          setError(null);
-          try {
-            await api.download(`/api/v1/data-products/${p.dataId}/content`, p.path?.split("/").pop() || p.dataId);
-          } catch (e) {
-            setError(errorText(e));
-          }
-        }}
-      >
-        Download
-      </button>
-    );
+  const actions = (m: MappingRow) => {
+    const ids = productIds(m);
+    const p = ids.length === 1 ? products.data?.get(ids[0]) : undefined;
+    if (!p) return null;
+    if (p.isFile) {
+      return (
+        <button className="small" onClick={() => void downloadFile(p)}>
+          Download
+        </button>
+      );
+    }
+    if (p.dataStorageId && p.dataStorageType !== "HPC") {
+      return (
+        <button className="small" onClick={() => setBrowsing(p)}>
+          Browse
+        </button>
+      );
+    }
+    return null;
   };
 
   const table = (rows: MappingRow[], empty: string) => (
@@ -886,7 +961,7 @@ function Mappings({ inputs, outputs }: { inputs: MappingRow[]; outputs: MappingR
           ),
         },
         { header: "Value", cell: render },
-        { header: "", className: "actions", cell: download },
+        { header: "", className: "actions", cell: actions },
       ]}
     />
   );
@@ -902,6 +977,14 @@ function Mappings({ inputs, outputs }: { inputs: MappingRow[]; outputs: MappingR
           {table(outputs, "No outputs.")}
         </Card>
       </div>
+      {browsing && browsing.dataStorageId && (
+        <BrowseStorage
+          storageId={browsing.dataStorageId}
+          title={browsing.dataName || browsing.path || browsing.dataId}
+          initialPrefix={browsing.path}
+          onClose={() => setBrowsing(null)}
+        />
+      )}
     </>
   );
 }
